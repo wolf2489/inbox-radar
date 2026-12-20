@@ -1,0 +1,15 @@
+# Kisisel veri: ASLA paylasma / personal data: never commit
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.xlsx
+*Ayarlar.json
+Rev*/
+Cikti/
+# Derleme / build
+__pycache__/
+build/
+dist/
+*.spec
+*.exe

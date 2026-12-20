@@ -1,0 +1,370 @@
+# Outlook Mail Arama - Ortak
+#
+# Dinleyici ve Arama Penceresi'nin ortak kullandigi veritabani kodu.
+# Tek dosya: Cikti\Outlook Mail Arama - Mailler.db (SQLite + FTS5 tam metin arama)
+
+import os, re, sys, sqlite3
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+# exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Outlook Mail Arama
+FROZEN = getattr(sys, "frozen", False)
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Outlook Mail Arama") if FROZEN else BASE
+DB_PATH = os.path.join(DATA, "Cikti", "Outlook Mail Arama - Mailler.db")
+
+SCHEMA = """
+create table if not exists mails (
+    id          integer primary key,
+    k           text unique,
+    entry_id    text,
+    store_id    text,
+    store       text,
+    folder      text,
+    received    text,
+    sender      text,
+    to_         text,
+    cc          text,
+    subject     text,
+    attachments text,
+    body        text
+);
+create index if not exists ix_mails_received on mails(received);
+create table if not exists meta (k text primary key, v text);
+create table if not exists actions (
+    id      integer primary key,
+    k       text unique,          -- mailin anahtari (mails.k)
+    added   text,
+    due     text default '',
+    note    text default '',
+    source  text default 'elle',  -- elle / outlook (bayrakli)
+    done    integer default 0     -- 1: bitti, listede gorunmez (Outlook'tan tekrar alinmaz)
+);
+create table if not exists notes (k text primary key, text text default '', updated text);   -- maile yazdigim notlar
+create table if not exists tags (k text, tag text, primary key (k, tag));                    -- kendi etiketlerim
+create table if not exists saved (name text primary key, data text);                         -- kayitli aramalar
+create table if not exists dismissed (k text primary key, at text);
+create table if not exists onem_off (k text primary key, at text);                           -- "bana ozel degil" (tek mail)
+create table if not exists sender_off (addr text primary key, name text, at text);           -- "bu gonderen bana ozel degil"                          -- "cevap gerekmiyor"
+"""
+# sonradan eklenen sutunlar (eski veritabanlarina ALTER ile eklenir)
+EXTRA_COLUMNS = {"to_smtp": "text default ''", "cc_smtp": "text default ''", "onem": "text",
+                 "kok": "text", "ben": "integer", "ask": "integer"}
+# onem: ★ / @ / bos (null = hesaplanmadi) · kok: RE/FW'siz konu · ben: ben gonderdim · ask: soru/istek iceriyor   # onem: ★ / @ / bos (null = hesaplanmadi)
+
+# ---------------------------------------------------------------- "ben" ve onem isareti
+SENT_FOLDERS = re.compile(r"\\(gönderilmiş öğeler|sent items|gesendete elemente|elementos enviados|éléments envoyés)$", re.I)
+AUTO_SENDER = re.compile(r"no-?reply|do-?not-?reply|donotreply|noreply|auto-?reply|notification|mailer-daemon|"
+                         r"postmaster|bounce|newsletter|alert|system|admin@|info@|bildirim", re.I)
+# kisi degil kurum/sistem gibi duran gonderen adlari
+ORG_SENDER = re.compile(r"\b(corporate|communications?|services?|team|department|support|quarantine|newsletter|news|"
+                        r"helpdesk|help desk|hr|it|info|admin|system|mailbox|inbox|mailer|dcc|document control|notifications?|"
+                        r"kurumsal|iletişim|iletisim|duyuru|insan kaynaklar[ıi]|bilgi işlem|destek|ekibi|birimi|"
+                        r"group|office|center|centre|portal|survey|calendar|reminder|digest|administrator|microsoft outlook|"
+                        r"sharepoint|teams|onedrive|edms)\b", re.I)
+# otomatik cevaplar (izin, ofis disi): cevap beklenmez
+AUTO_SUBJECT = re.compile(r"^\s*(automatic reply|auto(matic)?[- ]?reply|automatische antwort|abwesenheit|out of office|"
+                          r"otomatik (yanıt|yanit|cevap)|respuesta automática|réponse automatique|risposta automatica)", re.I)
+
+
+def org_name(name):
+    """Gonderen adi kisi degil de ortak kutu/sistem gibi mi? Firma ya da dile bagli degil:
+    tek kelimelik ad (inbox123, Notifications, Administrator), adda 3+ rakam (docum20113), ad yerine adres,
+    ya da kurum/sistem kelimeleri."""
+    n = (name or "").strip().strip('"').strip("'")
+    return (not n or " " not in n or "@" in n or bool(re.search(r"\d{3,}", n)) or bool(ORG_SENDER.search(n)))
+
+
+MAX_RCPT = 4          # Kime + CC toplam bu kadar ya da daha az kisiyse "bana ozel" sayilir
+
+
+def me_identity(db, refresh=False):
+    """Kullaniciyi Gonderilmis Ogeler'den tanir (kod icinde isim yok): (isimler, adresler, ilk_adlar)."""
+    import json
+    if not refresh:
+        r = db.execute("select v from meta where k='me'").fetchone()
+        if r:
+            try:
+                d = json.loads(r[0]); return d["names"], d["addrs"], d["first"]
+            except Exception:
+                pass
+    rows = db.execute("select sender, count(*) c from mails where folder like '%Gönderilmiş Öğeler' or folder like '%Sent Items' "
+                      "or folder like '%Gesendete Elemente' or folder like '%Elementos enviados' "
+                      "group by sender order by c desc limit 20").fetchall()
+    total = sum(c for _, c in rows) or 1
+    names, addrs = [], []
+    for snd, c in rows:
+        if c < total * 0.02:          # baskasi adina gonderilen tek tuk mailler sayilmaz
+            continue
+        nm = re.sub(r"\s*<.*>$", "", snd or "").strip()
+        nm = re.sub(r"\s*\(.*\)$", "", nm).strip()
+        if nm and nm.lower() not in [n.lower() for n in names]:
+            names.append(nm)
+        a = smtp_of(snd)
+        if a and a.lower() not in addrs:
+            addrs.append(a.lower())
+    first = sorted({n.split()[0] for n in names if n.split() and len(n.split()[0]) >= 3})
+    try:
+        db.execute("insert or replace into meta values ('me', ?)",
+                   (json.dumps({"names": names, "addrs": addrs, "first": first}, ensure_ascii=False),))
+        db.commit()
+    except Exception:
+        pass
+    return names, addrs, first
+
+
+_QUOTE = re.compile(r"^\s*(from|von|de|kimden)\s*:", re.I | re.M)
+
+def make_onem(names, addrs, first):
+    """SQL'de kullanilacak onem fonksiyonu: '★' bana ozel (az kisili, Kime'de ben), '@' adim geciyor."""
+    me = [norm(x) for x in names + addrs if x]
+    first_rx = re.compile(r"\b(" + "|".join(re.escape(norm(f)) for f in first) + r")\b") if first else None
+
+    def onem(to_, cc, sender, head):
+        snd = norm(sender)
+        name = re.sub(r"\s*<.*>$", "", sender or "")
+        if not me or any(m in snd for m in me) or AUTO_SENDER.search(snd) or org_name(name):
+            return ""
+        t = norm(to_)
+        rcpt = len([p for p in (to_ or "").split(";") if p.strip()]) + len([p for p in (cc or "").split(";") if p.strip()])
+        star = any(m in t for m in me) and rcpt <= MAX_RCPT
+        at = False
+        if first_rx and head:
+            h = head; m = _QUOTE.search(h)
+            if m:
+                h = h[:m.start()]           # sadece mailin kendi metni, alintilar degil
+            at = bool(first_rx.search(norm(h)))
+        return ("★" if star else "") + ("@" if at else "")
+    return onem
+
+
+SUBJ_PREFIX = re.compile(r"^\s*((re|fw|fwd|aw|wg|rv|r|tr|sv|vs|ynt|ilt|ileti|yanit|antw|res|enc)\s*(\[\d+\])?\s*:\s*)+", re.I)
+
+def konu_kok(s):
+    """RE:/FW:/YNT: gibi onekleri atar: ayni yazisma zincirini bulmak icin."""
+    return re.sub(r"\s+", " ", SUBJ_PREFIX.sub("", s or "")).strip().lower()
+
+
+# cevap bekleniyor mu? (mailin KENDI metninde soru / istek var mi; "bilginize" gibi ise hayir)
+FYI = re.compile(r"bilgilerinize|bilginize|bilgi için|bilgi icin|bilgi amaçlı|bilgi amacli|\bfyi\b|for your (information|info|reference)|"
+                 r"please be informed|please note|kindly note|zur (info|kenntnis)|para su (información|conocimiento)|"
+                 r"para (vuestro|su) conocimiento|no action (is )?required|aksiyon gerekmiyor", re.I)
+REQUEST = re.compile(r"lütfen|lutfen|rica (ederim|ediyorum|ederiz)|\w+(m[ıiuü]s[ıiuü]n[ıiuü]z|m[ıiuü]s[ıiuü]n)\b|"
+                     r"\b(could|can|would|will) you\b|please|kindly|let (me|us) know|advise|confirm|teyit|onay(lar)?\s*m[ıi]s[ıi]n|"
+                     r"dönüş|donus|geri bildirim|feedback|bitte|können sie|koennen sie|por favor|podr[ií]a|asap|acil|urgent|"
+                     r"bekliyorum|bekliyoruz|beklemekteyiz|waiting for|need your|awaiting|your (input|approval|comments)", re.I)
+NOT_REQUEST = re.compile(r"please (find|see) (attached|enclosed|below)|ekte(ki)?\s|attached please find", re.I)
+
+def asks(text):
+    """1: cevap/aksiyon istiyor gibi, 0: bilgi amacli."""
+    t = text or ""
+    m = _QUOTE.search(t)
+    if m:
+        t = t[:m.start()]
+    t = re.sub(r"https?://\\S+", "", t)
+    if "?" in t:
+        return 1
+    if FYI.search(t):
+        return 0
+    return 1 if REQUEST.search(NOT_REQUEST.sub("", t)) else 0
+
+
+ONEM_RULES = "7"      # kurallar degisince artir: hepsi yeniden hesaplanir
+
+def fill_onem(db, batch=2000, stop=None):
+    """Hesaplanmamis (null) maillerin onem isaretini doldurur. Kimlik/kural degistiyse hepsini sifirlar."""
+    import json
+    me = me_identity(db)
+    ver = ONEM_RULES + "|" + json.dumps(me, ensure_ascii=False)
+    r = db.execute("select v from meta where k='onem_v'").fetchone()
+    if not r or r[0] != ver:
+        db.execute("update mails set onem = null")
+        db.execute("insert or replace into meta values ('onem_v', ?)", (ver,)); db.commit()
+    f = make_onem(*me)
+    mine = [norm(x) for x in me[0] + me[1] if x]
+    def is_me(sender):
+        s = norm(sender)
+        return 1 if mine and any(m in s for m in mine) else 0
+    off_k = {r[0] for r in db.execute("select k from onem_off")}          # kullanicinin "bana ozel degil" dedikleri
+    off_s = {r[0] for r in db.execute("select addr from sender_off")}
+    def onem(r):
+        if r[6] in off_k or (off_s and sender_key(r[3]) in off_s):
+            return ""
+        return f(r[1], r[2], r[3], r[4][:1500])
+    n = 0
+    while not (stop and stop()):
+        rows = db.execute("select id, to_, cc, sender, substr(body, 1, 3000), subject, k from mails where onem is null limit ?",
+                          (batch,)).fetchall()
+        if not rows:
+            break
+        db.executemany("update mails set onem=?, kok=?, ben=?, ask=? where id=?",
+                       [(onem(r), konu_kok(r[5]), is_me(r[3]), 0 if AUTO_SUBJECT.search(r[5] or "") else asks(r[4]), r[0]) for r in rows])
+        db.commit(); n += len(rows)
+    return n
+
+
+def sender_key(sender):
+    """Gondereni tanimak icin anahtar: adres varsa adres, yoksa ad (kucuk harf)."""
+    m = re.search(r"<([^<>]+)>\s*$", sender or "")
+    return (m.group(1) if m else re.sub(r"\s*<.*>$", "", sender or "")).strip().lower()
+
+
+def smtp_of(sender):
+    m = re.search(r"<([^<>]+@[^<>]+)>\s*$", sender or "")
+    return m.group(1) if m else ""
+
+# Kelime icinde (parca) arama icin trigram indeksi: "plan" -> "planlama"
+FTS_VERSION = "2-trigram"
+FTS_SCHEMA = """
+create virtual table if not exists mails_fts using fts5(
+    subject, sender, recipients, attachments, body,
+    content='', tokenize='trigram remove_diacritics 1'
+);
+"""
+
+_TR = str.maketrans({"İ": "i", "I": "i", "ı": "i"})
+
+def norm(s):
+    """Turkce harf farklarini kaldirir: Iı/İi -> i. (ş,ğ,ü,ö,ç'yi FTS kendisi sadelestirir.)"""
+    return (s or "").translate(_TR).lower()
+
+
+def connect(readonly=False):
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    if readonly:
+        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, check_same_thread=False)
+    else:
+        db = sqlite3.connect(DB_PATH)
+        db.execute("pragma journal_mode=wal")
+        db.executescript(SCHEMA)
+        ensure_columns(db)
+        db.commit()
+        db.execute("pragma busy_timeout=5000")
+        ensure_fts(db)
+    db.execute("pragma busy_timeout=5000")
+    return db
+
+
+def ensure_columns(db):
+    have = {r[1] for r in db.execute("pragma table_info(mails)")}
+    for col, decl in EXTRA_COLUMNS.items():
+        if col not in have:
+            db.execute(f"alter table mails add column {col} {decl}")
+    db.execute("create index if not exists ix_mails_kok on mails(kok, received)")
+
+
+def _fts_row(m):
+    rec = " ".join(m.get(k) or "" for k in ("to_", "cc", "to_smtp", "cc_smtp"))
+    return (norm(m["subject"]), norm(m["sender"]), norm(rec), norm(m["attachments"]), norm(m["body"]))
+
+
+def ensure_fts(db):
+    """Arama indeksi eski surumse yeniden kurar (mailler tablodan okunur, Outlook'a gerek yok)."""
+    r = db.execute("select v from meta where k='fts_version'").fetchone()
+    if r and r[0] == FTS_VERSION:
+        return
+    db.execute("drop table if exists mails_fts")
+    db.executescript(FTS_SCHEMA)
+    cur = db.execute("select id, subject, sender, to_, cc, attachments, body, to_smtp, cc_smtp from mails")
+    keys = ("id", "subject", "sender", "to_", "cc", "attachments", "body", "to_smtp", "cc_smtp")
+    while True:
+        batch = cur.fetchmany(1000)
+        if not batch:
+            break
+        db.executemany("insert into mails_fts (rowid, subject, sender, recipients, attachments, body) values (?,?,?,?,?,?)",
+                       [(row[0],) + _fts_row(dict(zip(keys, row))) for row in batch])
+    db.execute("insert or replace into meta values ('fts_version', ?)", (FTS_VERSION,))
+    db.commit()
+
+
+def _clean(v):
+    """Bozuk (tek basina kalmis surrogate) karakterleri '?' yapar."""
+    return v.encode("utf-8", "replace").decode("utf-8") if isinstance(v, str) else v
+
+
+def insert_mail(db, m):
+    m = {k: _clean(v) for k, v in m.items()}
+    m.setdefault("to_smtp", ""); m.setdefault("cc_smtp", "")
+    cur = db.execute(
+        "insert or ignore into mails (k, entry_id, store_id, store, folder, received, sender, to_, cc, to_smtp, cc_smtp, subject, attachments, body)"
+        " values (:k, :entry_id, :store_id, :store, :folder, :received, :sender, :to_, :cc, :to_smtp, :cc_smtp, :subject, :attachments, :body)", m)
+    if cur.rowcount:
+        db.execute(
+            "insert into mails_fts (rowid, subject, sender, recipients, attachments, body) values (?,?,?,?,?,?)",
+            (cur.lastrowid,) + _fts_row(m))
+        return True
+    return False
+
+
+def update_recipients(db, mail_id, to_smtp, cc_smtp):
+    """Eski maile alici adreslerini ekler; arama indeksini de (eski satiri silip) gunceller."""
+    keys = ("subject", "sender", "to_", "cc", "attachments", "body", "to_smtp", "cc_smtp")
+    r = db.execute(f"select {', '.join(keys)} from mails where id=?", (mail_id,)).fetchone()
+    if not r:
+        return
+    old = dict(zip(keys, r))
+    new = dict(old, to_smtp=_clean(to_smtp), cc_smtp=_clean(cc_smtp))
+    db.execute("insert into mails_fts (mails_fts, rowid, subject, sender, recipients, attachments, body)"
+               " values ('delete',?,?,?,?,?,?)", (mail_id,) + _fts_row(old))
+    db.execute("update mails set to_smtp=?, cc_smtp=? where id=?", (new["to_smtp"], new["cc_smtp"], mail_id))
+    db.execute("insert into mails_fts (rowid, subject, sender, recipients, attachments, body) values (?,?,?,?,?,?)",
+               (mail_id,) + _fts_row(new))
+
+
+# Arama dili:  bosluk = VE,  virgul = VEYA,  -kelime = haric,  "tirnak" = aynen (icindeki virgul de aranir)
+#              alan:kelime -> sadece o alanda (kimden, konu, kime, ek, metin / from, subject, to, attachment, body)
+TOKEN = re.compile(r'-?(?:[^\s,":]+:)?"[^"]*"?|,|[^\s,"]+')
+WORD = TOKEN          # (vurgulama icin eski ad)
+FIELDS = {"kimden": "sender", "from": "sender", "konu": "subject", "subject": "subject",
+          "kime": "recipients", "to": "recipients", "ek": "attachments", "ekler": "attachments",
+          "attachment": "attachments", "metin": "body", "icerik": "body", "içerik": "body", "body": "body"}
+OPS_AND, OPS_OR, OPS_NOT = set(), set(), set()   # yaziyla baglac yok artik (eski kod uyumu icin bos)
+MIN_LEN = 3   # trigram indeksi en az 3 harf ister
+_DIGIT_COMMA = re.compile(r"(?<=\d),(?=\d)")
+
+
+def split_terms(text):
+    """Metni terimlere boler: [(grup_no, negatif_mi, alan, kelime)]. Virgul yeni grup (VEYA) baslatir."""
+    s = _DIGIT_COMMA.sub("\x00", norm(text))          # 1,5 gibi sayilardaki virgul ayirici degil
+    out, g = [], 0
+    for tok in TOKEN.findall(s):
+        if tok == ",":
+            g += 1; continue
+        tok = tok.replace("\x00", ",")
+        neg = tok.startswith("-") and len(tok) > 1
+        if neg:
+            tok = tok[1:]
+        col = None
+        fm = re.match(r'([^\s:"]+):(.*)$', tok)
+        if fm and fm.group(1) in FIELDS:
+            col, tok = FIELDS[fm.group(1)], fm.group(2)
+        w = tok.strip('"').strip() if tok.startswith('"') else tok.strip(".;:!?")
+        if w:
+            out.append((g, neg, col, w))
+    return out
+
+
+def to_fts_query(text, default_op="AND", field=None):
+    """Kullanicinin yazdigini FTS sorgusuna cevirir. Donus: (sorgu, cok_kisa_kelimeler)
+
+    rapor fatura               -> ikisi de gecmeli (bosluk = VE)
+    rapor, report              -> biri gecse yeter (virgul = VEYA)
+    rapor fatura, report       -> (rapor VE fatura) VEYA report
+    -kelime                    -> bu gecmesin
+    "Rev 47, Rev 48"           -> tirnak icindeki aynen aranir (virgul dahil)
+    kimden:isim konu:plan      -> sadece o alanda ara
+    field: filtre kutulari icin varsayilan alan (or. 'sender')
+    Her kelime kelimenin ICINDE de aranir: plan -> planlama"""
+    groups, neg, short = {}, [], []
+    for g, is_neg, col, w in split_terms(text):
+        if len(w.replace(" ", "")) < MIN_LEN:
+            short.append(w); continue
+        col = col or field
+        t = '"' + w.replace('"', "") + '"'
+        t = f"{col} : {t}" if col else t
+        (neg if is_neg else groups.setdefault(g, [])).append(t)
+    parts = [" AND ".join(v) if len(v) == 1 else "(" + " AND ".join(v) + ")" for v in groups.values() if v]
+    if not parts:
+        return None, short
+    q = parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")"
+    if neg:
+        q = "(" + q + ") NOT (" + " OR ".join(neg) + ")"
+    return q, short

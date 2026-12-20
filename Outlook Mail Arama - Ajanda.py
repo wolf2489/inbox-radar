@@ -1,0 +1,510 @@
+# Outlook Mail Arama - Ajanda
+#
+# Arama penceresinin sagindaki paneller (soldaki agactan secilir):
+#  - Aksiyonlar: aksiyon alinacak mailler. Sag tik -> "Aksiyon listesine ekle" ya da Outlook'ta bayrakli mailler.
+#    Is bitince "Bitti" -> listeden kalkar. Sadece bu programin veritabaninda durur; Outlook'taki bayraklara DOKUNMAZ.
+#  - Yaklasanlar: Outlook takviminden onumuzdeki gunler (sadece okunur) + son tarihli aksiyonlar.
+#    "Ilgili mailler": toplantinin konusu ve katilimcilariyla ilgili son mailler (toplanti hazirligi).
+#  - Kisiler: yazistigim kisiler; cift tik -> o kisiyle tum yazismalar.
+#  - Excel'e aktar yardimcisi.
+
+import os, re, json, hashlib, datetime as dt, tkinter as tk
+from tkinter import ttk, messagebox, simpledialog, filedialog
+
+
+def export_excel(parent, L, title, headers, rows, author=""):
+    """Listeyi Excel'e yazar ve acar."""
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    name = f"Outlook Mail Arama - {title} {dt.date.today():%Y-%m-%d}.xlsx"
+    path = filedialog.asksaveasfilename(parent=parent, defaultextension=".xlsx", initialfile=name,
+                                        initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
+                                        filetypes=[("Excel", "*.xlsx")], title=L("Excel'e aktar", "Export to Excel"))
+    if not path:
+        return
+    wb = openpyxl.Workbook(); ws = wb.active; ws.title = title[:31]
+    ws.append(headers)
+    for r in rows:
+        ws.append(["" if v is None else str(v) for v in r])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F4E78")
+        c.alignment = Alignment(vertical="center")
+    for i, h in enumerate(headers, 1):
+        width = max([len(str(h))] + [len(str(r[i - 1] or "")) for r in rows[:300]])
+        ws.column_dimensions[get_column_letter(i)].width = min(max(10, width + 2), 70)
+    ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
+    if author:
+        wb.properties.creator = author; wb.properties.lastModifiedBy = author
+    wb.properties.title = title
+    try:
+        wb.save(path)
+    except PermissionError:
+        messagebox.showinfo("Excel", L("Dosya açık olabilir, kapatıp tekrar dene.", "The file may be open; close it and retry."), parent=parent)
+        return
+    try:
+        os.startfile(path)
+    except Exception:
+        pass
+    return path
+
+
+def make(L, ortak, app):
+    """app: arama penceresi (App). Panel siniflarini dondurur."""
+
+    def outlook():
+        import win32com.client
+        return win32com.client.GetActiveObject("Outlook.Application").GetNamespace("MAPI")
+
+    def followed_stores(ns, db):
+        try:
+            off = set(json.loads((db.execute("select v from meta where k='stores_off'").fetchone() or ["[]"])[0] or "[]"))
+        except Exception:
+            off = set()
+        for i in range(1, ns.Stores.Count + 1):
+            try:
+                st = ns.Stores.Item(i)
+                if st.DisplayName not in off:
+                    yield st
+            except Exception:
+                continue
+
+    def mail_folders(root):
+        stack = [root]
+        while stack:
+            f = stack.pop()
+            try:
+                if f.DefaultItemType == 0:
+                    yield f
+                for i in range(1, f.Folders.Count + 1):
+                    stack.append(f.Folders.Item(i))
+            except Exception:
+                continue
+
+    def key_for(store_id, entry_id):   # Dinleyici ile ayni anahtar
+        return hashlib.sha1((store_id + "|" + entry_id).encode()).hexdigest()[:12]
+
+    def parse_due(s):
+        s = (s or "").strip()
+        for fmt in ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                return dt.datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+        return None
+
+    def show_date(iso):
+        try:
+            return dt.datetime.strptime(iso[:10], "%Y-%m-%d").strftime("%d.%m.%Y")
+        except Exception:
+            return iso or ""
+
+    def name_of(sender):
+        return re.sub(r"\s*<.*>$", "", sender or "").strip()
+
+    def sort_key(v):
+        """Siralama: bos en sona, tarih (gg.aa.yyyy) tarih gibi, sayi sayi gibi, gerisi alfabetik."""
+        v = str(v).strip()
+        if not v:
+            return (2, "")
+        m = re.match(r"^(\d{2})\.(\d{2})\.(\d{4})", v)
+        if m:
+            return (0, f"{m[3]}-{m[2]}-{m[1]}{v[10:]}")
+        if re.match(r"^\d{4}-\d{2}-\d{2}", v):
+            return (0, v)
+        if re.fullmatch(r"[\d.]+", v) and re.search(r"\d", v):
+            return (0, f"{float(v.replace('.', '')):020.0f}")
+        return (1, v.casefold())
+
+    def resort(t):
+        """Basliga tiklanan siralamayi (varsa) yeniden uygular: liste yenilenince kaybolmasin."""
+        col, desc = getattr(t, "_sort", (None, False))
+        if not col:
+            return
+        items = sorted(t.get_children(""), key=lambda i: sort_key(t.set(i, col)), reverse=desc)
+        if desc:                                     # bos olanlar ters sirada da sonda kalsin
+            items = [i for i in items if str(t.set(i, col)).strip()] + [i for i in items if not str(t.set(i, col)).strip()]
+        for n, i in enumerate(items):
+            t.move(i, "", n)
+        for c, txt in t._heads.items():
+            t.heading(c, text=txt + ((" ▼" if desc else " ▲") if c == col else ""))
+
+    def tree(parent, cols, heads, widths, sortable=True):
+        t = ttk.Treeview(parent, columns=cols, show="headings", selectmode="extended")
+        t._heads = dict(heads)
+        def click(c):
+            col, desc = getattr(t, "_sort", (None, False))
+            if col == c:
+                t._sort = (c, not desc)
+            else:                                    # sayi/tarih: ilk tikta buyuk/yeni ustte
+                vals = [t.set(i, c) for i in t.get_children("")[:50] if str(t.set(i, c)).strip()]
+                t._sort = (c, bool(vals) and all(sort_key(v)[0] == 0 for v in vals))
+            resort(t)
+        for c in cols:
+            t.heading(c, text=heads[c], command=(lambda c=c: click(c)) if sortable else "")
+            t.column(c, width=widths[c], anchor="w")
+        sb = ttk.Scrollbar(parent, orient="vertical", command=t.yview); t.configure(yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+        return t
+
+    # ======================================================== AKSIYONLAR
+    class ActionsPanel(ttk.Frame):
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            ttk.Label(self, text=L("⚑ Aksiyonlar", "⚑ Actions"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
+            ttk.Label(self, text=L("Sağ tık → “Aksiyon listesine ekle” ile gelir. Bitince “Bitti” (ya da Delete). Outlook'ta hiçbir şey değişmez.",
+                                   "Added via right-click → “Add to actions”. When finished: “Done” (or Delete). Nothing changes in Outlook."),
+                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            ttk.Button(bar, text=L("✓ Bitti", "✓ Done"), command=self.done).pack(side="left")
+            ttk.Button(bar, text=L("Son tarih…", "Due date…"), command=self.set_due).pack(side="left", padx=6)
+            ttk.Button(bar, text=L("📝 Not…", "📝 Note…"), command=self.set_note).pack(side="left")
+            ttk.Button(bar, text=L("Maili göster", "Show mail"), command=self.show_in_list).pack(side="left", padx=6)
+            ttk.Button(bar, text=L("Outlook'ta aç", "Open in Outlook"), command=self.open_mail).pack(side="left")
+            ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
+            ttk.Button(bar, text=L("⚑ Outlook bayraklılarını al", "⚑ Import Outlook flagged"), command=self.import_flags).pack(side="left")
+            ttk.Button(bar, text=L("📊 Excel", "📊 Excel"), command=self.export).pack(side="left", padx=6)
+            self.show_done = tk.BooleanVar(value=False)
+            ttk.Checkbutton(bar, text=L("Bitenleri de göster", "Show done"), variable=self.show_done, command=self.load).pack(side="left", padx=6)
+            self.info = ttk.Label(bar, text="", foreground="#555"); self.info.pack(side="right")
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            cols = ("due", "onem", "received", "sender", "subject", "note", "tags", "source")
+            heads = {"due": L("Son tarih", "Due"), "onem": "★", "received": L("Mail tarihi", "Mail date"),
+                     "sender": L("Kimden", "From"), "subject": L("Konu", "Subject"), "note": L("Not", "Note"),
+                     "tags": L("Etiket", "Tags"), "source": L("Kaynak", "Source")}
+            self.t = tree(tf, cols, heads, {"due": 90, "onem": 40, "received": 130, "sender": 170, "subject": 420,
+                                            "note": 220, "tags": 110, "source": 80})
+            self.t.tag_configure("late", foreground="#C00000")
+            self.t.tag_configure("today", foreground="#C55A11", font=("Segoe UI", 10, "bold"))
+            self.t.tag_configure("done", foreground="#999")
+            self.t.bind("<Double-1>", lambda e: self.show_in_list())
+            self.t.bind("<Delete>", lambda e: self.done())
+            self.rows = []
+
+        def load(self):
+            today = dt.date.today().isoformat()
+            self.rows = self.db.execute(
+                "select a.id, a.due, coalesce(m.onem,''), m.received, m.sender, m.subject, coalesce(n.text,''), "
+                "(select group_concat(tag, ', ') from tags g where g.k=a.k), a.source, a.done, a.k "
+                "from actions a left join mails m on m.k = a.k left join notes n on n.k = a.k "
+                + ("" if self.show_done.get() else "where a.done = 0 ") +
+                "order by a.done, case when a.due = '' then 1 else 0 end, a.due, m.received desc").fetchall()
+            self.t.delete(*self.t.get_children())
+            for r in self.rows:
+                tag = "done" if r[9] else ("late" if r[1] and r[1] < today else "today" if r[1] == today else "")
+                src = "Outlook ⚑" if r[8] == "outlook" else L("elle", "manual")
+                self.t.insert("", "end", iid=str(r[0]), tags=(tag,),
+                              values=(show_date(r[1]), r[2], r[3] or "", (name_of(r[4]) or "—") if r[3] else L("(mail silinmiş)", "(mail gone)"),
+                                      r[5] or "", (r[6] or "").replace("\n", " ")[:120], r[7] or "", src))
+            resort(self.t)
+            n = sum(1 for r in self.rows if not r[9])
+            self.info.config(text=L(f"{n} açık aksiyon", f"{n} open actions"))
+            app.refresh_nav()
+
+        def sel(self):
+            ids = [int(i) for i in self.t.selection()]
+            if not ids:
+                self.info.config(text=L("Önce listeden seç", "Select first"))
+            return ids
+
+        def key(self, aid):
+            return self.db.execute("select k from actions where id=?", (aid,)).fetchone()[0]
+
+        def done(self):
+            ids = self.sel()
+            if ids:
+                self.db.executemany("update actions set done = 1 - done where id=?", [(i,) for i in ids]); self.db.commit()
+                self.load(); app.mark_rows()
+
+        def set_due(self):
+            ids = self.sel()
+            if not ids:
+                return
+            s = simpledialog.askstring(L("Son tarih", "Due date"), L("Tarih (gg.aa.yyyy) — boş bırakırsan silinir:",
+                                                                     "Date (dd.mm.yyyy) — empty clears it:"), parent=self)
+            if s is None:
+                return
+            d = parse_due(s) if s.strip() else ""
+            if d is None:
+                messagebox.showinfo("Ajanda", L("Tarihi 24.12.2026 gibi yaz", "Write the date like 24.12.2026"), parent=self); return
+            self.db.executemany("update actions set due=? where id=?", [(d, i) for i in ids]); self.db.commit()
+            self.load()
+
+        def set_note(self):
+            ids = self.sel()
+            if ids:
+                app.edit_note_dialog(self.key(ids[0])); self.load()
+
+        def show_in_list(self):
+            ids = self.sel()
+            if ids:
+                app.reveal_mail(self.key(ids[0]))
+
+        def open_mail(self):
+            ids = self.sel()
+            if not ids:
+                return
+            r = self.db.execute("select m.entry_id, m.store_id from actions a join mails m on m.k=a.k where a.id=?", (ids[0],)).fetchone()
+            try:
+                outlook().GetItemFromID(r[0], r[1]).Display()
+            except Exception:
+                messagebox.showinfo("Ajanda", L("Mail Outlook'ta açılamadı. Outlook açık mı?", "Could not open the mail. Is Outlook running?"), parent=self)
+
+        def export(self):
+            export_excel(self, L, L("Aksiyonlar", "Actions"),
+                         [L("Son tarih", "Due"), "★", L("Mail tarihi", "Mail date"), L("Kimden", "From"), L("Konu", "Subject"),
+                          L("Not", "Note"), L("Etiket", "Tags"), L("Kaynak", "Source"), L("Durum", "Status")],
+                         [(show_date(r[1]), r[2], r[3], name_of(r[4]), r[5], r[6], r[7], r[8],
+                           L("bitti", "done") if r[9] else L("açık", "open")) for r in self.rows], app.me_name())
+
+        def import_flags(self):
+            """Outlook'ta bayrakli mailleri SADECE OKUR ve listeye ekler. Outlook'ta hicbir sey degismez."""
+            try:
+                ns = outlook()
+            except Exception:
+                messagebox.showinfo("Ajanda", L("Outlook açık değil.", "Outlook is not running."), parent=self); return
+            self.config(cursor="watch"); self.info.config(text=L("Outlook bayrakları okunuyor…", "Reading Outlook flags…")); self.update()
+            added = missing = 0
+            now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+            try:
+                for st in followed_stores(ns, self.db):
+                    try:
+                        sid, root = st.StoreID, st.GetRootFolder()
+                    except Exception:
+                        continue
+                    for fo in mail_folders(root):
+                        try:
+                            items = fo.Items.Restrict("[FlagStatus] = 2")
+                        except Exception:
+                            continue
+                        it = items.GetFirst()
+                        while it is not None:
+                            try:
+                                k = key_for(sid, it.EntryID)
+                                if self.db.execute("select 1 from mails where k=?", (k,)).fetchone():
+                                    due = ""
+                                    try:
+                                        d = it.TaskDueDate
+                                        if d.year < 4000:
+                                            due = f"{d.year:04d}-{d.month:02d}-{d.day:02d}"
+                                    except Exception:
+                                        pass
+                                    added += self.db.execute("insert or ignore into actions (k, added, due, source) values (?,?,?, 'outlook')",
+                                                             (k, now, due)).rowcount
+                                else:
+                                    missing += 1
+                            except Exception:
+                                pass
+                            it = items.GetNext()
+                        self.update()
+                self.db.commit()
+            finally:
+                self.config(cursor="")
+            self.load(); app.mark_rows()
+            msg = L(f"Outlook'tan {added} yeni aksiyon eklendi", f"{added} new actions from Outlook")
+            if missing:
+                msg += L(f" · {missing} bayraklı mail veritabanında yok (önce “Şimdi güncelle”)",
+                         f" · {missing} flagged mails not in database (run “Update now” first)")
+            self.info.config(text=msg)
+
+    # ======================================================== YAKLASANLAR
+    class CalendarPanel(ttk.Frame):
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            ttk.Label(self, text=L("📅 Yaklaşanlar", "📅 Upcoming"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
+            ttk.Label(self, text=L("Outlook takviminden (sadece okunur). Bir toplantı seçip “İlgili mailler” → toplantıya hazırlık.",
+                                   "From the Outlook calendar (read only). Select a meeting → “Related mails” to prepare."),
+                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            ttk.Label(bar, text=L("Aralık:", "Range:")).pack(side="left")
+            self.rng = {L("Bugün", "Today"): 1, L("3 gün", "3 days"): 3, L("7 gün", "7 days"): 7,
+                        L("14 gün", "14 days"): 14, L("30 gün", "30 days"): 30}
+            self.rng_v = tk.StringVar(value=L("7 gün", "7 days"))
+            cb = ttk.Combobox(bar, textvariable=self.rng_v, values=list(self.rng), state="readonly", width=10)
+            cb.pack(side="left", padx=6); cb.bind("<<ComboboxSelected>>", lambda e: self.load())
+            ttk.Button(bar, text=L("Yenile", "Refresh"), command=self.load).pack(side="left")
+            ttk.Button(bar, text=L("📧 İlgili mailler", "📧 Related mails"), command=self.related).pack(side="left", padx=6)
+            ttk.Button(bar, text=L("Outlook'ta aç", "Open in Outlook"), command=self.open_event).pack(side="left")
+            self.info = ttk.Label(bar, text="", foreground="#555"); self.info.pack(side="right")
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            cols = ("day", "time", "dur", "subject", "where", "who", "kind")
+            heads = {"day": L("Gün", "Day"), "time": L("Saat", "Time"), "dur": L("Süre", "Length"),
+                     "subject": L("Konu", "Subject"), "where": L("Yer", "Location"), "who": L("Düzenleyen", "Organizer"),
+                     "kind": L("Tür", "Type")}
+            self.t = tree(tf, cols, heads, {"day": 150, "time": 70, "dur": 80, "subject": 440, "where": 200, "who": 170, "kind": 90}, sortable=False)
+            self.t.configure(selectmode="browse")
+            self.t.tag_configure("today", font=("Segoe UI", 10, "bold"))
+            self.t.tag_configure("action", foreground="#C55A11")
+            self.t.tag_configure("day", background="#EEF3F8", font=("Segoe UI", 10, "bold"))
+            self.t.bind("<Double-1>", lambda e: self.related())
+            self.events = {}
+            self.loaded = False
+
+        def load(self):
+            self.loaded = True
+            days = self.rng.get(self.rng_v.get(), 7)
+            start = dt.datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+            end = start + dt.timedelta(days=days)
+            items, err = [], None
+            self.config(cursor="watch"); self.info.config(text=L("Takvim okunuyor…", "Reading calendar…")); self.update()
+            try:
+                ns = outlook()
+                q = (f"@SQL=\"urn:schemas:calendar:dtstart\" >= '{start:%Y-%m-%d %H:%M}' "
+                     f"AND \"urn:schemas:calendar:dtstart\" < '{end:%Y-%m-%d %H:%M}'")
+                for st in followed_stores(ns, self.db):
+                    try:
+                        cal = st.GetDefaultFolder(9)          # olFolderCalendar, sadece okunur
+                    except Exception:
+                        continue
+                    its = cal.Items; its.IncludeRecurrences = True; its.Sort("[Start]")
+                    r = its.Restrict(q); it = r.GetFirst(); n = 0
+                    while it is not None and n < 500:
+                        try:
+                            s = it.Start; s = dt.datetime(s.year, s.month, s.day, s.hour, s.minute)
+                            if start <= s < end:
+                                people = ";".join(x for x in (it.RequiredAttendees or "", it.OptionalAttendees or "") if x)
+                                items.append((s, it.Duration, it.Subject or "", it.Location or "", it.Organizer or "",
+                                              it.AllDayEvent, st.StoreID, it.EntryID, it.MeetingStatus, people))
+                        except Exception:
+                            pass
+                        n += 1; it = r.GetNext()
+            except Exception as e:
+                err = str(e)[:80]
+            finally:
+                self.config(cursor="")
+            acts = self.db.execute("select a.due, m.subject, m.sender, a.k from actions a left join mails m on m.k=a.k "
+                                   "where a.done=0 and a.due<>'' and a.due < ?", (end.strftime("%Y-%m-%d"),)).fetchall()
+            self.t.delete(*self.t.get_children()); self.events = {}
+            rows = [(x[0], "ev", x) for x in items]
+            for a in acts:
+                d = dt.datetime.strptime(a[0], "%Y-%m-%d")
+                rows.append((max(d, start), "act", a))
+            rows.sort(key=lambda r: (r[0].date(), 0 if r[1] == "act" else 1, r[0]))
+            today = dt.date.today(); last = None
+            names = [L("Pzt", "Mon"), L("Sal", "Tue"), L("Çar", "Wed"), L("Per", "Thu"), L("Cum", "Fri"), L("Cmt", "Sat"), L("Paz", "Sun")]
+            for i, (s, kind, x) in enumerate(rows):
+                if s.date() != last:
+                    last = s.date()
+                    lab = L("BUGÜN ", "TODAY ") if last == today else L("YARIN ", "TOMORROW ") if last == today + dt.timedelta(days=1) else ""
+                    self.t.insert("", "end", iid=f"d{i}", tags=("day",), values=(f"{lab}{names[last.weekday()]} {last:%d.%m.%Y}", "", "", "", "", "", ""))
+                if kind == "ev":
+                    _, dur, subj, loc, org, allday, sid, eid, ms, people = x
+                    tm = L("tüm gün", "all day") if allday else f"{s:%H:%M}"
+                    d = "" if allday else (f"{dur // 60} sa {dur % 60:02d} dk" if dur >= 60 else f"{dur} dk")
+                    typ = L("iptal", "cancelled") if ms in (5, 7) else L("toplantı", "meeting") if ms in (1, 3) else L("randevu", "appointment")
+                    iid = f"e{i}"; self.events[iid] = ("ev", eid, sid, subj, people, org)
+                    self.t.insert("", "end", iid=iid, tags=("today",) if s.date() == today else (), values=("", tm, d, subj, loc, org, typ))
+                else:
+                    due, subj, snd, k = x
+                    late = L(" (gecikmiş!)", " (overdue!)") if due < today.isoformat() else ""
+                    iid = f"a{i}"; self.events[iid] = ("act", k)
+                    self.t.insert("", "end", iid=iid, tags=("action",),
+                                  values=("", "", "", L("⚑ Aksiyon son günü: ", "⚑ Action due: ") + (subj or "") + late,
+                                          "", name_of(snd), L("aksiyon", "action")))
+            self.info.config(text=(L("Outlook açık değil, takvim okunamadı", "Outlook is not running, calendar not read") if err
+                                   else L(f"{len(items)} takvim kaydı", f"{len(items)} calendar items")) +
+                             (L(f" · {len(acts)} son tarihli aksiyon", f" · {len(acts)} actions due") if acts else ""))
+
+        def current(self):
+            sel = self.t.selection()
+            return self.events.get(sel[0]) if sel else None
+
+        def related(self):
+            ev = self.current()
+            if not ev:
+                self.info.config(text=L("Önce bir toplantı seç", "Select a meeting first")); return
+            if ev[0] == "act":
+                app.reveal_mail(ev[1]); return
+            _, eid, sid, subj, people, org = ev
+            names = [p.strip() for p in (people + ";" + org).split(";") if p.strip()]
+            app.show_meeting(subj, names)
+
+        def open_event(self):
+            ev = self.current()
+            if ev and ev[0] == "ev":
+                try:
+                    outlook().GetItemFromID(ev[1], ev[2]).Display()
+                except Exception:
+                    pass
+
+    # ======================================================== KISILER
+    class PeoplePanel(ttk.Frame):
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            ttk.Label(self, text=L("👤 Kişiler", "👤 People"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
+            ttk.Label(self, text=L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Çift tık → o kişiyle tüm yazışmalar.",
+                                   "People who mail me (system addresses excluded). Double-click → all mails with that person."),
+                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
+            self.q = tk.StringVar(); self.q.trace_add("write", lambda *a: self.fill())
+            ttk.Entry(bar, textvariable=self.q, width=30).pack(side="left", padx=6)
+            ttk.Label(bar, text=L("Dönem:", "Period:")).pack(side="left", padx=(12, 0))
+            self.per = {L("Son 30 gün", "Last 30 days"): 30, L("Son 90 gün", "Last 90 days"): 90,
+                        L("Son 1 yıl", "Last year"): 365, L("Tümü", "All"): 36500}
+            self.per_v = tk.StringVar(value=L("Son 90 gün", "Last 90 days"))
+            cb = ttk.Combobox(bar, textvariable=self.per_v, values=list(self.per), state="readonly", width=12)
+            cb.pack(side="left", padx=6); cb.bind("<<ComboboxSelected>>", lambda e: self.load())
+            ttk.Button(bar, text=L("📊 Excel", "📊 Excel"), command=self.export).pack(side="left", padx=6)
+            self.info = ttk.Label(bar, text="", foreground="#555"); self.info.pack(side="right")
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            cols = ("name", "addr", "n", "star", "last", "mine", "acts")
+            heads = {"name": L("Kişi", "Person"), "addr": L("Adres", "Address"), "n": L("Gelen", "Received"),
+                     "star": L("★ bana özel", "★ personal"), "last": L("Son mail", "Last mail"),
+                     "mine": L("Benim son mailim", "My last mail"), "acts": L("Açık aksiyon", "Open actions")}
+            self.t = tree(tf, cols, heads, {"name": 220, "addr": 260, "n": 70, "star": 90, "last": 130, "mine": 130, "acts": 90})
+            self.t.configure(selectmode="browse")
+            self.t.bind("<Double-1>", lambda e: self.open_person())
+            self.all = []; self.loaded = False
+
+        def load(self):
+            self.loaded = True
+            days = self.per.get(self.per_v.get(), 90)
+            since = (dt.datetime.now() - dt.timedelta(days=days)).strftime("%Y-%m-%d")
+            self.config(cursor="watch"); self.update()
+            try:
+                rows = self.db.execute(
+                    "select sender, count(*), sum(onem like '%★%'), max(received) from mails "
+                    "where ben=0 and received>=? group by sender order by max(received) desc limit 800", (since,)).fetchall()
+                acts = dict(self.db.execute("select m.sender, count(*) from actions a join mails m on m.k=a.k where a.done=0 group by m.sender").fetchall())
+                out = []
+                for snd, n, star, last in rows:
+                    nm = name_of(snd)
+                    if not nm or ortak.AUTO_SENDER.search(snd or "") or ortak.org_name(nm):
+                        continue
+                    out.append([nm, ortak.smtp_of(snd), n, star or 0, last, "", acts.get(snd, 0), snd])
+                # benim o kisiye son mailim (isimle, Kime alaninda)
+                for o in out[:300]:
+                    r = self.db.execute("select max(received) from mails where ben=1 and to_ like ?", (f"%{o[0]}%",)).fetchone()
+                    o[5] = r[0] or ""
+                self.all = out
+            finally:
+                self.config(cursor="")
+            self.fill()
+
+        def fill(self):
+            q = ortak.norm(self.q.get().strip())
+            self.t.delete(*self.t.get_children())
+            n = 0
+            for i, o in enumerate(self.all):
+                if q and q not in ortak.norm(o[0] + " " + o[1]):
+                    continue
+                self.t.insert("", "end", iid=str(i), values=o[:7]); n += 1
+            resort(self.t)
+            self.info.config(text=L(f"{n} kişi", f"{n} people"))
+
+        def open_person(self):
+            sel = self.t.selection()
+            if sel:
+                app.show_person(self.all[int(sel[0])][7])
+
+        def export(self):
+            export_excel(self, L, L("Kişiler", "People"),
+                         [L("Kişi", "Person"), L("Adres", "Address"), L("Gelen", "Received"), L("★ bana özel", "★ personal"),
+                          L("Son mail", "Last mail"), L("Benim son mailim", "My last mail"), L("Açık aksiyon", "Open actions")],
+                         [o[:7] for o in self.all], app.me_name())
+
+    return ActionsPanel, CalendarPanel, PeoplePanel
