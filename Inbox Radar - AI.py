@@ -1,22 +1,22 @@
-# Outlook Mail Arama - AI
+# Inbox Radar - AI
 #
 # Secilen mailleri bir yapay zekaya (Claude, ChatGPT, Copilot, Gemini...) vermek icin metin hazirlar.
 #  - Gereksiz kisimlari temizler: imzalar, gizli linkler, uyari bantlari, uzun Kime/CC listeleri, bosluklar
 #  - Onizleme penceresi: metni gor, duzenle, istersen sadece bir kismini sec, sonra kopyala
 #  - Program hicbir yere kendisi veri gondermez: metin panoya gider, istersen secilen AI tarayicida/uygulamada acilir
 #
-# Ayarlar ve sablonlar: "Outlook Mail Arama - Ayarlar.json" (yoksa ilk acilista olusur, elle degistirilebilir)
+# Ayarlar ve sablonlar: "Inbox Radar - Ayarlar.json" (yoksa ilk acilista olusur, elle degistirilebilir)
 #   arayuz: Türkçe / English   sablonlar: Turkce istekler   templates: English istekler
 
 import os, re, sys, json, tkinter as tk
 from tkinter import ttk
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-# exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Outlook Mail Arama
+# exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Inbox Radar
 FROZEN = getattr(sys, "frozen", False)
-DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Outlook Mail Arama") if FROZEN else BASE
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Inbox Radar") if FROZEN else BASE
 os.makedirs(DATA, exist_ok=True)
-SETTINGS = os.path.join(DATA, "Outlook Mail Arama - Ayarlar.json")
+SETTINGS = os.path.join(DATA, "Inbox Radar - Ayarlar.json")
 
 DEFAULT_TEMPLATES = {
     "Kısa özet": "Aşağıdaki e-posta yazışmasını özetle: konu, taraflar, ana noktalar ve şu anki durum. "

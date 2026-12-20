@@ -1,6 +1,6 @@
-# Outlook Mail Arama - Arama Penceresi
+# Inbox Radar - Arama Penceresi
 #
-# Dinleyici'nin doldurdugu veritabaninda (Cikti\Outlook Mail Arama - Mailler.db)
+# Dinleyici'nin doldurdugu veritabaninda (Cikti\Inbox Radar - Mailler.db)
 # anlik arama yapar.
 #
 # Arama:  bosluk = VE        -> rapor fatura           : ikisi de gecen mailler
@@ -11,7 +11,7 @@
 #         Posta kutulari: coklu secim; Goster = aramada listelensin, Takip et = dinleyici okusun
 #         ★ = bana ozel (Kime'de ben, az kisi, kurum/sistem degil)  @ = mailde adim geciyor  ⚑ = aksiyon listesinde
 #         Sol agac: Tum mailler, Bana ozel, Cevap bekleyen/gelmeyen, Aksiyonlar, Yaklasanlar, Notlu, Etiketler,
-#         Kayitli aramalar, Kisiler, Posta kutulari. Paneller: "Outlook Mail Arama - Ajanda.py"
+#         Kayitli aramalar, Kisiler, Posta kutulari. Paneller: "Inbox Radar - Ajanda.py"
 #         Not: her maile not; "mail hazirla" Outlook'ta yanit penceresi acar, GONDERMEZ (Gonder'e kullanici basar).
 #         Arayuz dili: Turkce / English (sag ustten secilir, ayar dosyasinda saklanir)
 #         Kelime icinde de arar: "plan" -> "planlama" (en az 3 harf)
@@ -31,10 +31,10 @@ import os, re, sys, subprocess, importlib.util, tkinter as tk
 from tkinter import ttk, messagebox
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location("ortak", os.path.join(BASE, "Outlook Mail Arama - Ortak.py"))
+_spec = importlib.util.spec_from_file_location("ortak", os.path.join(BASE, "Inbox Radar - Ortak.py"))
 ortak = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(ortak)
 
-LISTENER = os.path.join(BASE, "Outlook Mail Arama - Dinleyici.pyw")
+LISTENER = os.path.join(BASE, "Inbox Radar - Dinleyici.pyw")
 PYTHONW = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
 DATA = ortak.DATA
 
@@ -43,7 +43,7 @@ def own_cmd(*args, listener=False):
     if ortak.FROZEN:
         return [sys.executable] + (["--dinleyici"] if listener else []) + list(args)
     return [PYTHONW, LISTENER if listener else os.path.abspath(__file__)] + list(args)
-STARTUP_LNK = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\Startup\Outlook Mail Arama.lnk")
+STARTUP_LNK = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\Startup\Inbox Radar.lnk")
 NO_WINDOW = 0x08000000 | 0x00000008   # CREATE_NO_WINDOW | DETACHED_PROCESS
 LIMIT = 1000
 
@@ -74,9 +74,9 @@ def plain_name(sender):
     return re.sub(r"\s*<.*>$", "", sender or "").strip() or ortak.smtp_of(sender) or (sender or "").strip() or L("(gönderen boş)", "(no sender)")
 
 
-_spec2 = importlib.util.spec_from_file_location("ai", os.path.join(BASE, "Outlook Mail Arama - AI.py"))
+_spec2 = importlib.util.spec_from_file_location("ai", os.path.join(BASE, "Inbox Radar - AI.py"))
 ai = importlib.util.module_from_spec(_spec2); _spec2.loader.exec_module(ai)
-_spec3 = importlib.util.spec_from_file_location("ajanda", os.path.join(BASE, "Outlook Mail Arama - Ajanda.py"))
+_spec3 = importlib.util.spec_from_file_location("ajanda", os.path.join(BASE, "Inbox Radar - Ajanda.py"))
 ajanda = importlib.util.module_from_spec(_spec3); _spec3.loader.exec_module(ajanda)
 
 L = ai.L                      # L("Türkçe metin", "English text") -> secili arayuz diline gore
@@ -102,7 +102,7 @@ def set_startup(on):
         s.Arguments = " ".join(f'"{c}"' if " " in c else c for c in cmd[1:])
         s.WorkingDirectory = DATA
         s.WindowStyle = 7
-        s.Description = "Outlook Mail Arama - anlik mod"
+        s.Description = "Inbox Radar - anlik mod"
         s.Save()
     elif os.path.exists(STARTUP_LNK):
         os.remove(STARTUP_LNK)
@@ -117,7 +117,7 @@ class App:
         self.db.create_function("kucuk", 1, lambda t: (t or "").replace("I", "ı").replace("İ", "i").casefold(), deterministic=True)
         self.after_id = None
         self.update_proc = None
-        root.title("Outlook Mail Arama")
+        root.title("Inbox Radar")
         root.geometry("1400x800")
         style = ttk.Style()
         style.configure("Treeview", rowheight=24, font=("Segoe UI", 10))
@@ -639,7 +639,7 @@ class App:
         elif v in ("bekleyen", "gelmeyen"):
             self.dismiss()
         elif v == "notlu":
-            if messagebox.askyesno("Outlook Mail Arama", L(f"{len(keys)} mailin notu silinsin mi?", f"Delete the note of {len(keys)} mail(s)?")):
+            if messagebox.askyesno("Inbox Radar", L(f"{len(keys)} mailin notu silinsin mi?", f"Delete the note of {len(keys)} mail(s)?")):
                 self.note_dirty = False
                 self.db.executemany("delete from notes where k=?", [(k,) for k in keys]); self.db.commit()
                 self.load_note(None); self.search(); self.refresh_nav()
@@ -760,7 +760,7 @@ class App:
             self.count.config(text=L("Outlook'ta yanıt penceresi açıldı: kontrol et, Gönder'e sen bas",
                                      "Reply window opened in Outlook: check it and press Send yourself"))
         except Exception:
-            messagebox.showinfo("Outlook Mail Arama", L("Outlook'ta açılamadı. Outlook açık mı?", "Could not open in Outlook. Is Outlook running?"))
+            messagebox.showinfo("Inbox Radar", L("Outlook'ta açılamadı. Outlook açık mı?", "Could not open in Outlook. Is Outlook running?"))
 
     # ---------------------------------------------------------- etiketler
     def all_tags(self):
@@ -790,7 +790,7 @@ class App:
             self.db.execute("delete from tags where tag=?", (t,)); self.db.commit(); self.changed()
 
     def delete_tag(self, t):
-        if messagebox.askyesno("Outlook Mail Arama", L(f"“{t}” etiketi tüm maillerden kaldırılsın mı? (Mailler silinmez.)",
+        if messagebox.askyesno("Inbox Radar", L(f"“{t}” etiketi tüm maillerden kaldırılsın mı? (Mailler silinmez.)",
                                                       f"Remove tag “{t}” from all mails? (Mails are not deleted.)")):
             self.db.execute("delete from tags where tag=?", (t,)); self.db.commit()
             if self.view == f"tag:{t}":
@@ -1265,7 +1265,7 @@ class App:
             app = win32com.client.GetActiveObject("Outlook.Application")
             app.GetNamespace("MAPI").GetItemFromID(eid, sid).Display()
         except Exception:
-            messagebox.showinfo("Outlook Mail Arama",
+            messagebox.showinfo("Inbox Radar",
                                 L("Mail Outlook'ta açılamadı. Outlook açık mı?\nMail Outlook'ta silinmiş ya da taşınmış da olabilir.",
                                   "Could not open the mail in Outlook. Is Outlook running?\nThe mail may have been deleted or moved."))
 
@@ -1307,7 +1307,7 @@ class App:
     def on_close(self):
         self.save_note()
         if self.update_proc and self.update_proc.poll() is None:
-            ans = messagebox.askyesnocancel("Outlook Mail Arama", L(
+            ans = messagebox.askyesnocancel("Inbox Radar", L(
                 "Güncelleme hâlâ sürüyor.\nEvet: durdur ve kapat\nHayır: arka planda bitsin, pencereyi kapat",
                 "An update is still running.\nYes: stop it and close\nNo: let it finish in the background, close the window"))
             if ans is None:

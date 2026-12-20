@@ -1,7 +1,7 @@
-# Outlook Mail Arama
+# Inbox Radar
 
-Fast, **read-only** mail search and follow-up tool for classic (desktop) Outlook on Windows.
-("Mail Arama" is Turkish for "mail search".) The app starts in English, or Turkish on Turkish Windows; switch the language at the top right.
+Spot what matters in your inbox. Fast, **read-only** mail search and follow-up tool for classic (desktop) Outlook on Windows.
+The app starts in English, or Turkish on Turkish Windows; switch the language at the top right.
 
 ## What it does
 - Searches all your Outlook mails (inbox, sent, archives) **in seconds**, even by part of a word.
@@ -22,7 +22,7 @@ Fast, **read-only** mail search and follow-up tool for classic (desktop) Outlook
 - **No installation and no admin rights** needed.
 
 ## Getting started
-1. Download `Outlook Mail Arama.exe` from [Releases](../../releases) and put it in any folder.
+1. Download `Inbox Radar.exe` from [Releases](../../releases) and put it in any folder.
 2. With Outlook open, double-click the exe.
 3. Press **Update now**. The first run reads all mails (a few minutes up to half an hour). After that only new mails are added.
 4. Choose **Live** to let it add new mails in the background.
@@ -42,11 +42,11 @@ Right-click: action, note, tag, "remove from this list", only this sender, this 
 ## Safety
 - **Changes nothing in Outlook**: no deleting, moving, marking read or sending.
 - **Sends no data anywhere.** "Send to AI" only copies text to the clipboard.
-- Data stays on your computer only: `%LOCALAPPDATA%\Outlook Mail Arama`
+- Data stays on your computer only: `%LOCALAPPDATA%\Inbox Radar`
   To remove the program, delete the exe and that folder.
 - Stores mail text only, never attachments. When sending to AI you may choose to include attachment text (Word, Excel, PowerPoint, PDF), read temporarily.
 - The exe is unsigned, so Windows may show "unknown publisher" ("More info" → "Run anyway").
 
 ## Run from source / build the exe
-- With Python 3.10+ and `pip install pywin32 openpyxl` (optional, for attachment text: `python-docx python-pptx pypdf`), run `Outlook Mail Arama - Arama Penceresi.pyw` directly.
-- `Outlook Mail Arama - Exe Yap.bat` builds `Cikti\Outlook Mail Arama.exe` in a temporary clean environment.
+- With Python 3.10+ and `pip install pywin32 openpyxl` (optional, for attachment text: `python-docx python-pptx pypdf`), run `Inbox Radar - Arama Penceresi.pyw` directly.
+- `Inbox Radar - Exe Yap.bat` builds `Cikti\Inbox Radar.exe` in a temporary clean environment.

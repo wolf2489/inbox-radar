@@ -1,4 +1,4 @@
-# Outlook Mail Arama - Ajanda
+# Inbox Radar - Ajanda
 #
 # Arama penceresinin sagindaki paneller (soldaki agactan secilir):
 #  - Aksiyonlar: aksiyon alinacak mailler. Sag tik -> "Aksiyon listesine ekle" ya da Outlook'ta bayrakli mailler.
@@ -17,7 +17,7 @@ def export_excel(parent, L, title, headers, rows, author=""):
     import openpyxl
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
-    name = f"Outlook Mail Arama - {title} {dt.date.today():%Y-%m-%d}.xlsx"
+    name = f"Inbox Radar - {title} {dt.date.today():%Y-%m-%d}.xlsx"
     path = filedialog.asksaveasfilename(parent=parent, defaultextension=".xlsx", initialfile=name,
                                         initialdir=os.path.join(os.path.expanduser("~"), "Desktop"),
                                         filetypes=[("Excel", "*.xlsx")], title=L("Excel'e aktar", "Export to Excel"))

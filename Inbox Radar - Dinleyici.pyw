@@ -1,8 +1,8 @@
-# Outlook Mail Arama - Dinleyici
+# Inbox Radar - Dinleyici
 #
 # Calisan Outlook'tan mailleri SADECE OKUR ve eksiz metinlerini tek bir
-# veritabanina yazar: Cikti\Outlook Mail Arama - Mailler.db
-# Arama icin: "Outlook Mail Arama - Arama Penceresi.pyw"
+# veritabanina yazar: Cikti\Inbox Radar - Mailler.db
+# Arama icin: "Inbox Radar - Arama Penceresi.pyw"
 #
 # - Outlook'ta hicbir seyi degistirmez: silmez, tasimaz, okundu yapmaz, kaydetmez.
 # - Ekleri kopyalamaz; sadece ek adlarini kaydeder.
@@ -13,8 +13,8 @@
 # - Sadece arama penceresinde "Takip et" isaretli posta kutularini okur (meta: stores_off = takip edilmeyenler).
 #
 # Kullanim:
-#   pythonw "Outlook Mail Arama - Dinleyici.pyw"          (arka planda, normal)
-#   python  "Outlook Mail Arama - Dinleyici.pyw" --test 20 (sadece 20 mail, test)
+#   pythonw "Inbox Radar - Dinleyici.pyw"          (arka planda, normal)
+#   python  "Inbox Radar - Dinleyici.pyw" --test 20 (sadece 20 mail, test)
 
 import os, sys, re, time, json, hashlib, datetime, logging, traceback, importlib.util
 
@@ -23,10 +23,10 @@ import win32com.client
 import win32event, win32api, winerror
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-_spec = importlib.util.spec_from_file_location("ortak", os.path.join(BASE, "Outlook Mail Arama - Ortak.py"))
+_spec = importlib.util.spec_from_file_location("ortak", os.path.join(BASE, "Inbox Radar - Ortak.py"))
 ortak = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(ortak)
 os.makedirs(ortak.DATA, exist_ok=True)
-LOG_PATH = os.path.join(ortak.DATA, "Outlook Mail Arama - Kayit.log")
+LOG_PATH = os.path.join(ortak.DATA, "Inbox Radar - Kayit.log")
 
 SWEEP_SECONDS = 600          # kacirilan mail kontrolu araligi
 BACKFILL_PAUSE_EVERY = 25    # her N mailde bir olaylari isle ve Outlook'a nefes aldir
@@ -411,7 +411,7 @@ def main():
     once = "--once" in sys.argv
     if "--adres" in sys.argv:
         # --adres [id dosyasi]: eski maillere alici adreslerini ekle (bir kerelik)
-        mutex = win32event.CreateMutex(None, False, r"Local\OutlookMailArama-Adres")
+        mutex = win32event.CreateMutex(None, False, r"Local\InboxRadar-Adres")
         if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
             return
         pythoncom.CoInitialize()
@@ -421,7 +421,7 @@ def main():
             ids = [int(x) for x in open(sys.argv[i + 1]).read().split()]
         r = Runner(once=True); r.adres_ids = ids; r.run()
         return
-    mutex_name = r"Local\OutlookMailArama" + ("-Once" if once else "")   # oturuma ozel, kisi adi yok
+    mutex_name = r"Local\InboxRadar" + ("-Once" if once else "")   # oturuma ozel, kisi adi yok
     if not test_limit:
         mutex = win32event.CreateMutex(None, False, mutex_name)
         if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:

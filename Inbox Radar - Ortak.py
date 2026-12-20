@@ -1,15 +1,15 @@
-# Outlook Mail Arama - Ortak
+# Inbox Radar - Ortak
 #
 # Dinleyici ve Arama Penceresi'nin ortak kullandigi veritabani kodu.
-# Tek dosya: Cikti\Outlook Mail Arama - Mailler.db (SQLite + FTS5 tam metin arama)
+# Tek dosya: Cikti\Inbox Radar - Mailler.db (SQLite + FTS5 tam metin arama)
 
 import os, re, sys, sqlite3
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-# exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Outlook Mail Arama
+# exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Inbox Radar
 FROZEN = getattr(sys, "frozen", False)
-DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Outlook Mail Arama") if FROZEN else BASE
-DB_PATH = os.path.join(DATA, "Cikti", "Outlook Mail Arama - Mailler.db")
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Inbox Radar") if FROZEN else BASE
+DB_PATH = os.path.join(DATA, "Cikti", "Inbox Radar - Mailler.db")
 
 SCHEMA = """
 create table if not exists mails (
