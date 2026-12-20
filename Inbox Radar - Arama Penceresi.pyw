@@ -249,6 +249,12 @@ class App:
         self.build_note(nf)
         self.txt.tag_configure("hl", background="#ffe066")
         self.txt.tag_configure("head", font=("Segoe UI", 10, "bold"))
+        self.txt.tag_configure("headv", foreground="#444")
+        self.txt.tag_configure("more", foreground="#0563C1", underline=True)
+        for key in ("to", "cc"):
+            self.txt.tag_bind("more_" + key, "<Button-1>", lambda e, key=key: (self.open_lists.add(key), self.show()))
+        self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
+        self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
 
         self.ActionsPanel, self.CalendarPanel, self.PeoplePanel = ajanda.make(L, ortak, self)
         self.iid_key = {}
@@ -1237,11 +1243,30 @@ class App:
         if not r:
             return
         self.load_note(r[9])
-        head = (f"{L('Konu', 'Subject')}: {r[4]}\n{L('Kimden', 'From')}: {r[1]}\n{L('Kime', 'To')}: {r[2]}\n" +
-                (f"CC: {r[3]}\n" if r[3] else "") + f"{L('Tarih', 'Date')}: {r[0]}\n{L('Klasör', 'Folder')}: {r[7]}\n" +
-                (f"{L('Ekler', 'Attachments')}: {r[5]}\n" if r[5] else ""))
+        if getattr(self, "shown_iid", None) != iid:
+            self.shown_iid, self.open_lists = iid, set()     # yeni mail: listeler yine katli
         self.txt.delete("1.0", "end")
-        self.txt.insert("end", head, "head")
+        def line(label, value, bold=False):
+            self.txt.insert("end", label + ": ", "head")
+            self.txt.insert("end", (value or "") + "\n", "head" if bold else "headv")
+        def people(label, value, key):
+            """Uzun Kime/CC listesi: ilk 5 kisi + tiklanabilir '+N kisi daha'."""
+            parts = [p.strip() for p in (value or "").split(";") if p.strip()]
+            if len(parts) <= 6 or key in self.open_lists or self.f_to.get().strip():
+                line(label, "; ".join(parts)); return
+            self.txt.insert("end", label + ": ", "head")
+            self.txt.insert("end", "; ".join(parts[:5]) + "  ", "headv")
+            self.txt.insert("end", L(f"+{len(parts) - 5} kişi daha ▸", f"+{len(parts) - 5} more ▸"), ("more", "more_" + key))
+            self.txt.insert("end", "\n")
+        line(L("Konu", "Subject"), r[4], bold=True)
+        line(L("Kimden", "From"), r[1], bold=True)
+        people(L("Kime", "To"), r[2], "to")
+        if r[3]:
+            people("CC", r[3], "cc")
+        line(L("Tarih", "Date"), r[0])
+        line(L("Klasör", "Folder"), r[7])
+        if r[5]:
+            line(L("Ekler", "Attachments"), r[5])
         self.txt.insert("end", "─" * 90 + "\n" + (r[8] or ""))
         rx = highlight_regex(" ".join((self.q.get(), self.f_from.get(), self.f_subj.get(), self.f_to.get())))
         if rx:
