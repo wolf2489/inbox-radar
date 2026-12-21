@@ -509,27 +509,91 @@ def make(L, ortak, app):
                          [o[:7] for o in self.all], app.me_name())
 
     def show_markdown(t, text):
-        """AI cevabindaki basit markdown: **kalin**, # baslik, - madde, `kod`. Isaretler gizlenir."""
-        t.tag_configure("b", font=("Segoe UI", 10, "bold"))
-        t.tag_configure("h", font=("Segoe UI", 11, "bold"))
+        """AI cevabindaki markdown bicimleri, ek kutuphane olmadan: basliklar, **kalin**, *italik*, ~~ustu cizili~~,
+        `kod`, ``` kod blogu ```, tablolar, maddeler (ic ice), numarali liste, > alinti, --- ayirici, [link](adres)."""
+        import webbrowser
+        F = "Segoe UI"
+        t.tag_configure("b", font=(F, 10, "bold")); t.tag_configure("i", font=(F, 10, "italic"))
+        t.tag_configure("bi", font=(F, 10, "bold italic")); t.tag_configure("s", overstrike=True)
+        t.tag_configure("h1", font=(F, 14, "bold"), spacing1=8, spacing3=4)
+        t.tag_configure("h2", font=(F, 12, "bold"), spacing1=6, spacing3=3)
+        t.tag_configure("h3", font=(F, 11, "bold"), spacing1=4, spacing3=2)
         t.tag_configure("code", font=("Consolas", 10), background="#F2F2F2")
-        for line in text.split("\n"):
-            mh = re.match(r"^\s{0,3}#{1,6}\s+(.*)$", line)
-            if mh:
-                t.insert("end", re.sub(r"\*\*|__", "", mh.group(1)) + "\n", "h"); continue
-            if re.match(r"^\s*([-*_])(\s*\1){2,}\s*$", line):          # --- ayirici
-                t.insert("end", "─" * 40 + "\n"); continue
-            line = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", line)
-            for part in re.split(r"(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`)", line):
+        t.tag_configure("pre", font=("Consolas", 10), background="#F2F2F2", lmargin1=12, lmargin2=12)
+        t.tag_configure("tbl", font=("Consolas", 10))
+        t.tag_configure("tblh", font=("Consolas", 10, "bold"))
+        t.tag_configure("quote", foreground="#555", font=(F, 10, "italic"), lmargin1=16, lmargin2=16)
+        t.tag_configure("link", foreground="#0563C1", underline=True)
+        t.tag_bind("link", "<Enter>", lambda e: t.config(cursor="hand2"))
+        t.tag_bind("link", "<Leave>", lambda e: t.config(cursor=""))
+        links = {}
+        def inline(line, base=()):
+            rx = r"(\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|__[^_\n]+?__|~~[^~\n]+?~~|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\)|(?<![\w*])\*[^*\s][^*\n]*?\*(?!\w)|(?<!\w)_[^_\s][^_\n]*?_(?!\w))"
+            for part in re.split(rx, line):
                 if not part:
                     continue
-                if part[:2] in ("**", "__") and part[-2:] == part[:2] and len(part) > 4:
-                    t.insert("end", part[2:-2], "b")
+                if part.startswith("***") and part.endswith("***") and len(part) > 6:
+                    t.insert("end", part[3:-3], base + ("bi",))
+                elif part[:2] in ("**", "__") and part.endswith(part[:2]) and len(part) > 4:
+                    inline(part[2:-2], base + ("b",))
+                elif part.startswith("~~") and part.endswith("~~") and len(part) > 4:
+                    t.insert("end", part[2:-2], base + ("s",))
                 elif part[0] == "`" and part[-1] == "`" and len(part) > 2:
-                    t.insert("end", part[1:-1], "code")
+                    t.insert("end", part[1:-1], base + ("code",))
+                elif part[0] == "[" and part.endswith(")") and "](" in part:
+                    label, url = part[1:-1].split("](", 1)
+                    tag = f"link{len(links)}"; links[tag] = url
+                    t.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
+                    t.insert("end", label, base + ("link", tag))
+                elif part[0] in "*_" and part[-1] == part[0] and len(part) > 2:
+                    t.insert("end", part[1:-1], base + (("bi",) if "b" in base else ("i",)))
                 else:
-                    t.insert("end", part)
-            t.insert("end", "\n")
+                    t.insert("end", part, base)
+        def cells(row):
+            row = row.strip()
+            if row.startswith("|"): row = row[1:]
+            if row.endswith("|"): row = row[:-1]
+            return [c.strip() for c in row.split("|")]
+        def plain(c):
+            return re.sub(r"\*\*|__|`|~~|\[([^\]]*)\]\([^)]*\)", lambda m: m.group(1) or "", c)
+        lines, i = text.replace("\r\n", "\n").split("\n"), 0
+        while i < len(lines):
+            line = lines[i]
+            if line.strip().startswith("```"):                          # kod blogu
+                i += 1; block = []
+                while i < len(lines) and not lines[i].strip().startswith("```"):
+                    block.append(lines[i]); i += 1
+                t.insert("end", "\n".join(block) + "\n", "pre"); i += 1; continue
+            if line.strip().startswith("|") and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-{2,}", lines[i + 1]):
+                rows = [cells(line)]; i += 2                             # tablo
+                while i < len(lines) and lines[i].strip().startswith("|"):
+                    rows.append(cells(lines[i])); i += 1
+                n = max(len(r) for r in rows)
+                rows = [[plain(c) for c in r] + [""] * (n - len(r)) for r in rows]
+                w = [min(40, max(len(r[k]) for r in rows)) for k in range(n)]
+                for k, r in enumerate(rows):
+                    t.insert("end", "  ".join(c[:40].ljust(w[j]) for j, c in enumerate(r)).rstrip() + "\n", "tblh" if k == 0 else "tbl")
+                    if k == 0:
+                        t.insert("end", "  ".join("─" * x for x in w) + "\n", "tbl")
+                continue
+            mh = re.match(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*$", line)
+            if mh:
+                t.insert("end", plain(mh.group(2)) + "\n", "h" + str(min(3, len(mh.group(1))))); i += 1; continue
+            if re.match(r"^\s*([-*_])(\s*\1){2,}\s*$", line):           # --- ayirici
+                t.insert("end", "─" * 40 + "\n"); i += 1; continue
+            mq = re.match(r"^\s*>\s?(.*)$", line)
+            if mq:
+                inline(mq.group(1), ("quote",)); t.insert("end", "\n"); i += 1; continue
+            mb = re.match(r"^(\s*)[-*+]\s+(\[[ xX]\]\s+)?(.*)$", line)  # madde (ic ice), [ ] / [x]
+            if mb:
+                box = ("☑ " if "x" in mb.group(2).lower() else "☐ ") if mb.group(2) else ""
+                t.insert("end", "    " * (len(mb.group(1).expandtabs(4)) // 2) + "• " + box)
+                inline(mb.group(3)); t.insert("end", "\n"); i += 1; continue
+            mn = re.match(r"^(\s*)(\d+[.)])\s+(.*)$", line)               # numarali
+            if mn:
+                t.insert("end", "    " * (len(mn.group(1).expandtabs(4)) // 2) + mn.group(2) + " ")
+                inline(mn.group(3)); t.insert("end", "\n"); i += 1; continue
+            inline(line); t.insert("end", "\n"); i += 1
 
     # ======================================================== AI GECMISI
     class AIPanel(ttk.Frame):
