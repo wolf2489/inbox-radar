@@ -136,6 +136,31 @@ def find_apps(settings=None):
     apps.update((settings or {}).get("uygulamalar", {}))
     return apps
 
+# Yeni sohbet: uygulamanin kendi yolu varsa once yeni sohbet acilir, yoksa acik olan sohbete yapistirilir.
+# Ayarlar.json -> "yeni_sohbet": {"Uygulama adi": "url:..."  ya da  "keys:ctrl+shift+o"  ya da  ""(kapali)}
+NEW_CHAT_RULES = [(re.compile(r"claude", re.I), "url:claude://claude.ai/new"),
+                  (re.compile(r"chatgpt", re.I), "keys:ctrl+shift+o")]
+VK = {"ctrl": 0x11, "shift": 0x10, "alt": 0x12, "enter": 0x0D}
+
+def _protocol_ok(url):
+    import winreg
+    try:
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, url.split(":", 1)[0])); return True
+    except OSError:
+        return False
+
+def new_chat_rule(name, settings=None):
+    """('url', adres) / ('keys', (vk, ...)) / None"""
+    rule = (settings or {}).get("yeni_sohbet", {}).get(name)
+    if rule is None:
+        rule = next((r for rx, r in NEW_CHAT_RULES if rx.search(name or "")), "")
+    kind, _, val = (rule or "").partition(":")
+    if kind == "url" and val and _protocol_ok(val):
+        return ("url", val)
+    if kind == "keys" and val:
+        return ("keys", tuple(VK.get(k.strip().lower(), ord(k.strip().upper()[:1])) for k in val.split("+")))
+    return None
+
 def own_procs():
     return {"python", "pythonw", "inbox radar", "explorer", "searchhost", "startmenuexperiencehost", "shellexperiencehost"}
 
@@ -195,14 +220,14 @@ def clipboard_text():
     finally:
         win32clipboard.CloseClipboard()
 
-def send_to_app(name, launch, text, files, status=lambda m: None, press_enter=True):
+def send_to_app(name, launch, text, files, status=lambda m: None, press_enter=True, new_chat=None):
     """Uygulamayi acar/one getirir, ekleri ve metni yapistirir, Enter'a basar.
     Acilinca one gelen programi hatirlar; her adimdan once onde hala o mu bakar, degilse durur. Donus: (tamam_mi, mesaj)."""
     import time
     before = fg_proc()
     status(L(f"{name} açılıyor…", f"Opening {name}…"))
     try:
-        os.startfile(launch)
+        os.startfile(new_chat[1] if new_chat and new_chat[0] == "url" else launch)   # url: uygulama yeni sohbetle acilir
     except Exception:
         return False, L(f"{name} açılamadı (kurulu mu?)", f"Could not open {name} (is it installed?)")
     target, end = "", time.time() + 20
@@ -216,6 +241,11 @@ def send_to_app(name, launch, text, files, status=lambda m: None, press_enter=Tr
     def front():
         return fg_proc() == target
     time.sleep(2.5)                                   # sohbet kutusu hazir olsun
+    if new_chat and new_chat[0] == "keys":
+        if not front():
+            return False, L("Başka pencereye geçildi, durdu", "Another window took focus, stopped")
+        status(L("Yeni sohbet açılıyor…", "Opening a new chat…"))
+        _keys(*new_chat[1]); time.sleep(2)
     if files:
         if not front():
             return False, L("Başka pencereye geçildi, durdu", "Another window took focus, stopped")
@@ -806,7 +836,10 @@ class Preview(tk.Toplevel):
         att_rows = [r for r in att_rows if any(a and not SKIP_ATT.search(a) for a in (r[6] or "").split(", "))]
         names = [a for r in att_rows for a in (r[6] or "").split(", ") if a and not SKIP_ATT.search(a)] if self.send_files.get() else []
         head = "\n".join(l for l in text.splitlines() if l.strip())[:300]
-        msg = (L(f"“{app}” uygulamasında AÇIK OLAN SOHBETE yapıştırılıp GÖNDERİLECEK:\n\n", f"This will be pasted into the OPEN CHAT of “{app}” and SENT:\n\n")
+        nc = new_chat_rule(app, self.settings)
+        msg = ((L(f"“{app}” uygulamasında YENİ bir sohbet açılıp oraya yapıştırılacak ve GÖNDERİLECEK:\n\n", f"A NEW chat will be opened in “{app}”, pasted and SENT:\n\n") if nc else
+                L(f"“{app}” uygulamasında AÇIK OLAN SOHBETE yapıştırılıp GÖNDERİLECEK (bu uygulamada yeni sohbet açmayı bilmiyorum):\n\n",
+                  f"This will be pasted into the OPEN CHAT of “{app}” and SENT (no known way to open a new chat in this app):\n\n"))
                + (L(f"📎 {len(names)} ek: ", f"📎 {len(names)} attachment(s): ") + ", ".join(names)[:300] + "\n" if names else L("📎 ek yok\n", "📎 no attachments\n"))
                + L(f"📝 metin: {self.n_mails} mail, ~{tokens(text):,} token\n\n", f"📝 text: {self.n_mails} mail(s), ~{tokens(text):,} tokens\n\n").replace(",", ".")
                + L("İlk satırlar:\n", "First lines:\n") + head
@@ -826,13 +859,13 @@ class Preview(tk.Toplevel):
             self.config(cursor="")
         self.settings.update(uygulama=app, seviye=self.level_key(), dil=self.lang.get())
         save_settings(self.settings)
-        info = {"app": app, "launch": self.apps[app], "text": text, "files": files, "rows": rows, "scope": sk,
+        info = {"app": app, "launch": self.apps[app], "new_chat": nc, "text": text, "files": files, "rows": rows, "scope": sk,
                 "request": self.tmpl.get() if self.tmpl.get() in self.templates else ""}
         self.destroy()
         if self.on_send:
             self.on_send(info)
         else:
-            send_to_app(app, self.apps[app], text, files)
+            send_to_app(app, self.apps[app], text, files, new_chat=nc)
 
     def copy(self, selected_only):
         if selected_only:

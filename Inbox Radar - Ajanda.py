@@ -508,6 +508,29 @@ def make(L, ortak, app):
                           L("Son mail", "Last mail"), L("Benim son mailim", "My last mail"), L("Açık aksiyon", "Open actions")],
                          [o[:7] for o in self.all], app.me_name())
 
+    def show_markdown(t, text):
+        """AI cevabindaki basit markdown: **kalin**, # baslik, - madde, `kod`. Isaretler gizlenir."""
+        t.tag_configure("b", font=("Segoe UI", 10, "bold"))
+        t.tag_configure("h", font=("Segoe UI", 11, "bold"))
+        t.tag_configure("code", font=("Consolas", 10), background="#F2F2F2")
+        for line in text.split("\n"):
+            mh = re.match(r"^\s{0,3}#{1,6}\s+(.*)$", line)
+            if mh:
+                t.insert("end", re.sub(r"\*\*|__", "", mh.group(1)) + "\n", "h"); continue
+            if re.match(r"^\s*([-*_])(\s*\1){2,}\s*$", line):          # --- ayirici
+                t.insert("end", "─" * 40 + "\n"); continue
+            line = re.sub(r"^(\s*)[-*+]\s+", r"\1• ", line)
+            for part in re.split(r"(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`)", line):
+                if not part:
+                    continue
+                if part[:2] in ("**", "__") and part[-2:] == part[:2] and len(part) > 4:
+                    t.insert("end", part[2:-2], "b")
+                elif part[0] == "`" and part[-1] == "`" and len(part) > 2:
+                    t.insert("end", part[1:-1], "code")
+                else:
+                    t.insert("end", part)
+            t.insert("end", "\n")
+
     # ======================================================== AI GECMISI
     class AIPanel(ttk.Frame):
         def __init__(self, master):
@@ -590,7 +613,12 @@ def make(L, ortak, app):
             full = self.db.execute("select sent, answer from ai_log where id=?", (r["id"],)).fetchone() if r else ("", "")
             for t, v in ((self.sent_txt, full[0]), (self.ans_txt, full[1] or (L("(henüz cevap yok: AI uygulamasında cevabın altındaki “Kopyala”ya bas)",
                                                                                    "(no answer yet: press “Copy” under the answer in the AI app)") if r else ""))):
-                t.config(state="normal"); t.delete("1.0", "end"); t.insert("1.0", v or ""); t.config(state="disabled")
+                t.config(state="normal"); t.delete("1.0", "end")
+                if t is self.ans_txt:
+                    show_markdown(t, v or "")
+                else:
+                    t.insert("1.0", v or "")
+                t.config(state="disabled")
 
         def copy_answer(self):
             r = self.current()

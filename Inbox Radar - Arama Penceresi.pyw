@@ -1166,7 +1166,7 @@ class App:
         say = lambda m: self.root.after(0, lambda: self.count.config(text=m))
         def work():
             try:
-                ok, msg = ai.send_to_app(info["app"], info["launch"], info["text"], info["files"], status=say)
+                ok, msg = ai.send_to_app(info["app"], info["launch"], info["text"], info["files"], status=say, new_chat=info.get("new_chat"))
             except Exception as e:
                 ok, msg = False, str(e)[:120]
             self.root.after(0, lambda: self.ai_sent(log_id, ok, msg, info["text"]))

@@ -17,7 +17,7 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
 - **📊 Export to Excel**: the listed mails with notes and tags.
 - **Send to AI**: cleans the selected mails (signatures, disclaimers, repeats) and copies them to the clipboard, with templates for summary, action list or reply draft.
   - **📎 Copy attachments**: puts the attachment files on the clipboard, so Ctrl+V adds them in the AI chat.
-  - **🚀 Send to desktop app**: picks the AI apps installed on your PC (ChatGPT, Claude, Copilot, Gemini…, or any app you add). After you confirm what will be sent, it pastes the attachments and text into the app's open chat and presses Enter. It stops if another window comes to the front.
+  - **🚀 Send to desktop app**: picks the AI apps installed on your PC (ChatGPT, Claude, Copilot, Gemini…, or any app you add). After you confirm what will be sent, it opens a new chat (Claude, ChatGPT; other apps use the open chat), pastes the attachments and text and presses Enter. It stops if another window comes to the front.
   - **🤖 AI history**: press Copy under the AI's answer and Inbox Radar saves it next to what you sent. Kept until you delete it.
 
 ## Requirements
