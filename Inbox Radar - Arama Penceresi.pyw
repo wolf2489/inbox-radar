@@ -253,10 +253,16 @@ class App:
         self.txt.tag_configure("more", foreground="#0563C1", underline=True)
         for key in ("to", "cc"):
             self.txt.tag_bind("more_" + key, "<Button-1>", lambda e, key=key: (self.open_lists.add(key), self.show()))
+        self.txt.tag_bind("ailink", "<Button-1>", lambda e: self.open_ai_hist(self.shown_k))
         self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
 
-        self.ActionsPanel, self.CalendarPanel, self.PeoplePanel = ajanda.make(L, ortak, self)
+        self.ActionsPanel, self.CalendarPanel, self.PeoplePanel, self.AIPanel = ajanda.make(L, ortak, self)
+        self.ai_watch = None
+        try:
+            ai.clean_old_att_dirs()          # AI icin alinan ek kopyalari: 1 saatten eskiler silinir
+        except Exception:
+            pass
         self.iid_key = {}
         self.load_stores()
         self.select_nav("all")
@@ -387,7 +393,8 @@ class App:
                           ("gelmeyen", L("⏳  Cevap gelmeyen", "⏳  No reply yet")),
                           ("cikarilan", L("↺  Çıkardıklarım", "↺  Removed by me")),
                           ("actions", L("⚑  Aksiyonlar", "⚑  Actions")), ("calendar", L("📅  Yaklaşanlar", "📅  Upcoming")),
-                          ("notlu", L("📝  Notlu mailler", "📝  Mails with notes")), ("tags", L("🏷  Etiketler", "🏷  Tags")),
+                          ("notlu", L("📝  Notlu mailler", "📝  Mails with notes")), ("aihist", L("🤖  AI geçmişi", "🤖  AI history")),
+                          ("tags", L("🏷  Etiketler", "🏷  Tags")),
                           ("saved", L("💾  Kayıtlı aramalar", "💾  Saved searches")), ("people", L("👤  Kişiler", "👤  People")),
                           ("stores", L("📁  Posta kutuları", "📁  Mailboxes"))]
         for key, text in self.nav_items:
@@ -442,7 +449,8 @@ class App:
         labels = dict(self.nav_items)
         cnt = {"bekleyen": self.count_view("bekleyen"), "gelmeyen": self.count_view("gelmeyen"),
                "notlu": self.count_view("notlu"), "cikarilan": self.count_view("cikarilan"),
-               "actions": self.db.execute("select count(*) from actions where done=0").fetchone()[0]}
+               "actions": self.db.execute("select count(*) from actions where done=0").fetchone()[0],
+               "aihist": self.db.execute("select count(*) from ai_log").fetchone()[0]}
         for k, n in cnt.items():
             self.nav.item(k, text=labels[k] + (f"  ({n})" if n else ""))
         sel = self.nav.selection()
@@ -480,7 +488,7 @@ class App:
         if key == "stores":
             self.store_dialog(); self.select_nav(self.last_nav); return
         self.last_nav = key
-        if key in ("actions", "calendar", "people"):
+        if key in ("actions", "calendar", "people", "aihist"):
             self.show_panel(key); return
         if key.startswith("saved:"):
             self.show_panel("mail"); self.apply_saved(key[6:]); return
@@ -494,14 +502,14 @@ class App:
         if name != "mail":
             self.save_note()
         if name not in self.panels:
-            cls = {"actions": self.ActionsPanel, "calendar": self.CalendarPanel, "people": self.PeoplePanel}[name]
+            cls = {"actions": self.ActionsPanel, "calendar": self.CalendarPanel, "people": self.PeoplePanel, "aihist": self.AIPanel}[name]
             self.panels[name] = cls(self.right)
         for k, p in self.panels.items():
             if k != name:
                 p.pack_forget()
         self.panels[name].pack(fill="both", expand=True)
         p = self.panels[name]
-        if name == "actions":
+        if name in ("actions", "aihist"):
             p.load()
         elif name in ("calendar", "people") and not p.loaded:
             self.root.after(50, p.load)
@@ -1135,8 +1143,91 @@ class App:
         if not sel:
             self.count.config(text=L("Önce listeden bir mail seç", "Select a mail first")); return
         cur = self.tree.focus() if self.tree.focus() in sel else sel[0]
-        ai.Preview(self.root, lambda sc: self.ai_rows(sc, cur, sel), scope,
-                   on_done=lambda msg: self.count.config(text=msg))
+        p = ai.Preview(self.root, lambda sc: self.ai_rows(sc, cur, sel), scope,
+                       on_done=lambda msg: self.count.config(text=msg))
+        p.on_send = self.ai_send
+
+    # ---------------------------------------------------------- AI: masaustu uygulamasina gonder + cevabi yakala
+    def ai_send(self, info):
+        """Onaylanan gonderimi kaydeder, arka planda uygulamaya yapistirir; bitince panoyu 30 dk cevap icin izler."""
+        import threading, datetime as dt
+        rows = info["rows"]
+        ids = [r[0] for r in rows]
+        k = self.db.execute("select k from mails where id=?", (ids[-1],)).fetchone()
+        subj = rows[-1][5] if len(rows) == 1 else f"{rows[-1][5]}  (+{len(rows) - 1})"
+        cur = self.db.execute(
+            "insert into ai_log (at, k, ids, subject, app, request, scope, sent, files, status) values (?,?,?,?,?,?,?,?,?,?)",
+            (dt.datetime.now().strftime("%Y-%m-%d %H:%M"), k[0] if k else "", ",".join(map(str, ids)), subj, info["app"],
+             info["request"], info["scope"], info["text"], ", ".join(os.path.basename(f) for f in info["files"]), "gönderiliyor"))
+        self.db.commit()
+        log_id = cur.lastrowid
+        self.ai_watch = None
+        self.refresh_nav()
+        say = lambda m: self.root.after(0, lambda: self.count.config(text=m))
+        def work():
+            try:
+                ok, msg = ai.send_to_app(info["app"], info["launch"], info["text"], info["files"], status=say)
+            except Exception as e:
+                ok, msg = False, str(e)[:120]
+            self.root.after(0, lambda: self.ai_sent(log_id, ok, msg, info["text"]))
+        threading.Thread(target=work, daemon=True).start()
+
+    def ai_sent(self, log_id, ok, msg, text):
+        import time
+        self.db.execute("update ai_log set status=? where id=?", ("gönderildi" if ok else msg, log_id)); self.db.commit()
+        if ok:
+            self.ai_watch = {"id": log_id, "seq": ai.clipboard_seq(), "until": time.time() + 1800, "sent": text.strip()}
+            msg += L(" · cevabı AI uygulamasında “Kopyala” ile al, buraya kaydedilir", " · copy the answer in the AI app, it will be saved here")
+            self.root.after(800, self.ai_poll)
+        self.count.config(text=msg)
+        self.refresh_ai_panel(log_id)
+
+    def ai_poll(self):
+        import time
+        w = self.ai_watch
+        if not w:
+            return
+        if time.time() > w["until"]:
+            self.ai_watch = None; return
+        seq = ai.clipboard_seq()
+        if seq != w["seq"]:
+            w["seq"] = seq
+            text = ai.clipboard_text()
+            if text and text.strip() and text.strip() != w["sent"] and len(text.strip()) > 1:
+                subj = (self.db.execute("select subject from ai_log where id=?", (w["id"],)).fetchone() or [""])[0]
+                self.root.deiconify(); self.root.lift(); self.root.attributes("-topmost", True)
+                ans = messagebox.askyesnocancel(L("AI cevabı mı?", "AI answer?"), L(
+                    f"Panoya kopyalanan metin şu gönderimin cevabı mı?\n“{subj}”\n\n{text.strip()[:500]}\n\n"
+                    "Evet: kaydet · Hayır: bu değil, beklemeye devam · İptal: beklemeyi bırak",
+                    f"Is the copied text the answer to this?\n“{subj}”\n\n{text.strip()[:500]}\n\n"
+                    "Yes: save · No: not this one, keep waiting · Cancel: stop waiting"), parent=self.root)
+                self.root.attributes("-topmost", False)
+                if ans is None:
+                    self.ai_watch = None; return
+                if ans:
+                    self.ai_save_answer(w["id"], text)
+                    self.ai_watch = None; return
+        self.root.after(800, self.ai_poll)
+
+    def ai_save_answer(self, log_id, text):
+        import datetime as dt
+        self.db.execute("update ai_log set answer=?, answer_at=?, status='cevap' where id=?",
+                        (text.strip(), dt.datetime.now().strftime("%Y-%m-%d %H:%M"), log_id)); self.db.commit()
+        self.count.config(text=L("🤖 AI cevabı kaydedildi (sol: AI geçmişi)", "🤖 AI answer saved (left: AI history)"))
+        self.refresh_ai_panel(log_id)
+        if self.tree.selection():
+            self.show()
+
+    def refresh_ai_panel(self, log_id=None):
+        self.refresh_nav()
+        p = self.panels.get("aihist")
+        if p is not None and p.winfo_ismapped():
+            p.load(select_id=log_id)
+
+    def open_ai_hist(self, k):
+        self.select_nav("aihist"); self.last_nav = "aihist"
+        self.show_panel("aihist")
+        self.panels["aihist"].load(select_k=k)
 
     def search(self, keep_senders=False):
         q = self.q.get().strip()
@@ -1242,7 +1333,7 @@ class App:
                             (int(iid),)).fetchone()
         if not r:
             return
-        self.load_note(r[9])
+        self.load_note(r[9]); self.shown_k = r[9]
         if getattr(self, "shown_iid", None) != iid:
             self.shown_iid, self.open_lists = iid, set()     # yeni mail: listeler yine katli
         self.txt.delete("1.0", "end")
@@ -1267,6 +1358,12 @@ class App:
         line(L("Klasör", "Folder"), r[7])
         if r[5]:
             line(L("Ekler", "Attachments"), r[5])
+        n_ai = self.db.execute("select count(*), sum(answer <> '') from ai_log where k=? or instr(','||ids||',', ?)",
+                               (r[9], f",{iid},")).fetchone()
+        if n_ai[0]:
+            self.txt.insert("end", "🤖 ", "head")
+            self.txt.insert("end", L(f"AI'a gönderildi ({n_ai[0]}), {n_ai[1] or 0} cevap var ▸", f"Sent to AI ({n_ai[0]}), {n_ai[1] or 0} answer(s) ▸"), ("more", "ailink"))
+            self.txt.insert("end", "\n")
         self.txt.insert("end", "─" * 90 + "\n" + (r[8] or ""))
         rx = highlight_regex(" ".join((self.q.get(), self.f_from.get(), self.f_subj.get(), self.f_to.get())))
         if rx:

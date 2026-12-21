@@ -6,6 +6,7 @@
 #  - Yaklasanlar: Outlook takviminden onumuzdeki gunler (sadece okunur) + son tarihli aksiyonlar.
 #    "Ilgili mailler": toplantinin konusu ve katilimcilariyla ilgili son mailler (toplanti hazirligi).
 #  - Kisiler: yazistigim kisiler; cift tik -> o kisiyle tum yazismalar.
+#  - AI gecmisi: masaustu AI uygulamasina gonderdiklerim (metin + ek adlari) ve yakalanan cevaplar, yan yana.
 #  - Excel'e aktar yardimcisi.
 
 import os, re, json, hashlib, datetime as dt, tkinter as tk
@@ -507,4 +508,119 @@ def make(L, ortak, app):
                           L("Son mail", "Last mail"), L("Benim son mailim", "My last mail"), L("Açık aksiyon", "Open actions")],
                          [o[:7] for o in self.all], app.me_name())
 
-    return ActionsPanel, CalendarPanel, PeoplePanel
+    # ======================================================== AI GECMISI
+    class AIPanel(ttk.Frame):
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            ttk.Label(self, text=L("🤖 AI geçmişi", "🤖 AI history"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
+            ttk.Label(self, text=L("AI'a gönderdiklerin ve cevapları. Cevap: AI uygulamasında cevabın “Kopyala” düğmesine bas, Inbox Radar yakalar "
+                                   "(ya da sonradan “📥 Panodakini cevap yap”). Sen silene kadar durur.",
+                                   "What you sent to AI and the answers. Answer: press “Copy” under the answer in the AI app, Inbox Radar catches it "
+                                   "(or later “📥 Use clipboard as answer”). Kept until you delete it."),
+                      foreground="#666", wraplength=1100, justify="left").pack(anchor="w", pady=(0, 6))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            ttk.Button(bar, text=L("📋 Cevabı kopyala", "📋 Copy answer"), command=self.copy_answer).pack(side="left")
+            ttk.Button(bar, text=L("📥 Panodakini cevap yap", "📥 Use clipboard as answer"), command=self.paste_answer).pack(side="left", padx=6)
+            ttk.Button(bar, text=L("Maili göster", "Show mail"), command=self.show_mail).pack(side="left")
+            ttk.Button(bar, text=L("🗑 Sil", "🗑 Delete"), command=self.delete).pack(side="left", padx=6)
+            self.info = ttk.Label(bar, text="", foreground="#555"); self.info.pack(side="right")
+            pw = ttk.PanedWindow(self, orient="vertical"); pw.pack(fill="both", expand=True)
+            tf = ttk.Frame(pw); pw.add(tf, weight=1)
+            cols = ("at", "app", "subject", "request", "files", "status")
+            heads = {"at": L("Tarih", "Date"), "app": L("Uygulama", "App"), "subject": L("Mail konusu", "Mail subject"),
+                     "request": L("İstek", "Request"), "files": L("Ekler", "Attachments"), "status": L("Durum", "Status")}
+            self.t = tree(tf, cols, heads, {"at": 130, "app": 120, "subject": 420, "request": 150, "files": 220, "status": 130})
+            self.t.configure(selectmode="browse")
+            self.t.bind("<<TreeviewSelect>>", lambda e: self.show())
+            self.t.bind("<Delete>", lambda e: self.delete())
+            bf = ttk.PanedWindow(pw, orient="horizontal"); pw.add(bf, weight=2)
+            self.sent, self.ans = [], []
+            for title, attr in ((L("Gönderilen", "Sent"), "sent_txt"), (L("AI cevabı", "AI answer"), "ans_txt")):
+                f = ttk.Frame(bf, padding=(0, 4, 6, 0)); bf.add(f, weight=1)
+                ttk.Label(f, text=title, font=("Segoe UI", 10, "bold")).pack(anchor="w")
+                t = tk.Text(f, wrap="word", font=("Segoe UI", 10), padx=8, pady=6)
+                sb = ttk.Scrollbar(f, orient="vertical", command=t.yview); t.configure(yscrollcommand=sb.set)
+                t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+                setattr(self, attr, t)
+            self.loaded = False
+
+        def status_text(self, r):
+            if r["answer"]:
+                return L("✓ cevap var", "✓ answered")
+            st = r["status"] or ""
+            return {"gönderildi": L("… cevap bekleniyor", "… waiting for answer"),
+                    "gönderiliyor": L("gönderiliyor", "sending")}.get(st, "⚠ " + st)
+
+        def load(self, select_k=None, select_id=None):
+            self.loaded = True
+            cur = self.t.selection()
+            rows = self.db.execute("select id, at, app, subject, request, files, status, answer, k, ids from ai_log order by at desc, id desc").fetchall()
+            self.rows = {str(r[0]): dict(zip(("id", "at", "app", "subject", "request", "files", "status", "answer", "k", "ids"), r)) for r in rows}
+            self.t.delete(*self.t.get_children())
+            for r in rows:
+                d = self.rows[str(r[0])]
+                self.t.insert("", "end", iid=str(r[0]), values=(r[1], r[2], r[3] or "", r[4] or "", r[5] or "", self.status_text(d)))
+            resort(self.t)
+            pick = None
+            if select_id and self.t.exists(str(select_id)):
+                pick = str(select_id)
+            elif select_k:
+                mid = self.db.execute("select id from mails where k=?", (select_k,)).fetchone()
+                for r in rows:
+                    if r[8] == select_k or (mid and str(mid[0]) in (r[9] or "").split(",")):
+                        pick = str(r[0]); break
+            elif cur and self.t.exists(cur[0]):
+                pick = cur[0]
+            elif rows:
+                pick = str(rows[0][0])
+            if pick:
+                self.t.selection_set(pick); self.t.focus(pick); self.t.see(pick)
+            else:
+                self.show()
+            n = len(rows); w = sum(1 for r in rows if not r[7])
+            self.info.config(text=L(f"{n} gönderim · {w} cevapsız", f"{n} sent · {w} without answer"))
+
+        def current(self):
+            sel = self.t.selection()
+            return self.rows.get(sel[0]) if sel else None
+
+        def show(self):
+            r = self.current()
+            full = self.db.execute("select sent, answer from ai_log where id=?", (r["id"],)).fetchone() if r else ("", "")
+            for t, v in ((self.sent_txt, full[0]), (self.ans_txt, full[1] or (L("(henüz cevap yok: AI uygulamasında cevabın altındaki “Kopyala”ya bas)",
+                                                                                   "(no answer yet: press “Copy” under the answer in the AI app)") if r else ""))):
+                t.config(state="normal"); t.delete("1.0", "end"); t.insert("1.0", v or ""); t.config(state="disabled")
+
+        def copy_answer(self):
+            r = self.current()
+            if r and r["answer"]:
+                app.root.clipboard_clear(); app.root.clipboard_append(r["answer"])
+                self.info.config(text=L("Cevap panoya kopyalandı", "Answer copied"))
+
+        def paste_answer(self):
+            r = self.current()
+            if not r:
+                self.info.config(text=L("Önce listeden seç", "Select first")); return
+            try:
+                text = app.root.clipboard_get()
+            except tk.TclError:
+                text = ""
+            if not text.strip():
+                self.info.config(text=L("Panoda metin yok", "No text on the clipboard")); return
+            app.ai_save_answer(r["id"], text)
+
+        def show_mail(self):
+            r = self.current()
+            if r:
+                k = r["k"] or ""
+                app.reveal_mail(k)
+
+        def delete(self):
+            r = self.current()
+            if r and messagebox.askyesno("Inbox Radar", L("Bu kayıt (gönderilen metin ve cevap) silinsin mi? Geri alınamaz.",
+                                                          "Delete this record (sent text and answer)? This cannot be undone."), parent=self):
+                self.db.execute("delete from ai_log where id=?", (r["id"],)); self.db.commit()
+                self.load(); app.refresh_nav()
+
+    return ActionsPanel, CalendarPanel, PeoplePanel, AIPanel

@@ -43,7 +43,10 @@ create table if not exists tags (k text, tag text, primary key (k, tag));       
 create table if not exists saved (name text primary key, data text);                         -- kayitli aramalar
 create table if not exists dismissed (k text primary key, at text);
 create table if not exists onem_off (k text primary key, at text);                           -- "bana ozel degil" (tek mail)
-create table if not exists sender_off (addr text primary key, name text, at text);           -- "bu gonderen bana ozel degil"                          -- "cevap gerekmiyor"
+create table if not exists sender_off (addr text primary key, name text, at text);
+create table if not exists ai_log (                 -- AI'a gonderdiklerim ve gelen cevaplar (silene kadar durur)
+    id integer primary key, at text, k text, ids text, subject text, app text, request text, scope text,
+    sent text, files text, status text, answer text default '', answer_at text default '');           -- "bu gonderen bana ozel degil"                          -- "cevap gerekmiyor"
 """
 # sonradan eklenen sutunlar (eski veritabanlarina ALTER ile eklenir)
 EXTRA_COLUMNS = {"to_smtp": "text default ''", "cc_smtp": "text default ''", "onem": "text",

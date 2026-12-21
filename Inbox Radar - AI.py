@@ -3,13 +3,15 @@
 # Secilen mailleri bir yapay zekaya (Claude, ChatGPT, Copilot, Gemini...) vermek icin metin hazirlar.
 #  - Gereksiz kisimlari temizler: imzalar, gizli linkler, uyari bantlari, uzun Kime/CC listeleri, bosluklar
 #  - Onizleme penceresi: metni gor, duzenle, istersen sadece bir kismini sec, sonra kopyala
-#  - Program hicbir yere kendisi veri gondermez: metin panoya gider, istersen secilen AI tarayicida/uygulamada acilir
+#  - Program internete kendisi veri gondermez: metin panoya gider, istersen secilen AI tarayicida/uygulamada acilir
+#  - Masaustu uygulamasina gonder: onay sonrasi ChatGPT/Claude uygulamasina ekler + metin yapistirilir, Enter'a basilir;
+#    AI'in cevabi 'Kopyala' ile panoya alininca Inbox Radar yakalar ve 'AI gecmisi'ne kaydeder
 #
 # Ayarlar ve sablonlar: "Inbox Radar - Ayarlar.json" (yoksa ilk acilista olusur, elle degistirilebilir)
 #   arayuz: Türkçe / English   sablonlar: Turkce istekler   templates: English istekler
 
 import os, re, sys, json, tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 # exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Inbox Radar
@@ -115,6 +117,123 @@ def NO_TEMPLATE_LABEL():
 
 def templates_of(s):
     return s["templates"] if UI_LANG == "English" else s["sablonlar"]
+
+
+# Masaustu AI uygulamalari: bilgisayarda kurulu olanlar Baslat menusunden bulunur (hicbir kimlik sabit degil).
+# Listede olmayan bir uygulama "➕ Başka uygulama" ile eklenebilir (Ayarlar.json -> "uygulamalar").
+AI_APP_RX = re.compile(r"chatgpt|claude|copilot|gemini|perplexity|mistral|le chat|deepseek|grok", re.I)
+
+def find_apps(settings=None):
+    """{gorunen ad: acma yolu}. Baslat menusunde adi AI_APP_RX'e uyanlar + kullanicinin ekledikleri."""
+    apps = {}
+    try:
+        import win32com.client
+        for it in win32com.client.Dispatch("Shell.Application").NameSpace("shell:AppsFolder").Items():
+            if AI_APP_RX.search(it.Name or ""):
+                apps[it.Name] = "shell:AppsFolder\\" + it.Path
+    except Exception:
+        pass
+    apps.update((settings or {}).get("uygulamalar", {}))
+    return apps
+
+def own_procs():
+    return {"python", "pythonw", "inbox radar", "explorer", "searchhost", "startmenuexperiencehost", "shellexperiencehost"}
+
+def fg_proc():
+    """One gelen pencerenin program adi (kucuk harf, .exe'siz)."""
+    import ctypes
+    from ctypes import wintypes
+    u, k = ctypes.windll.user32, ctypes.windll.kernel32
+    pid = wintypes.DWORD()
+    u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(pid))
+    h = k.OpenProcess(0x1000, False, pid.value)
+    if not h:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+        k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n))
+        return os.path.splitext(os.path.basename(buf.value))[0].lower()
+    finally:
+        k.CloseHandle(h)
+
+def _keys(*vks):
+    """Tus kombinasyonu: (0x11, 0x56) = Ctrl+V. Once kullanicinin bastigi Ctrl/Shift/Alt birakilsin."""
+    import ctypes, time
+    u = ctypes.windll.user32
+    for _ in range(40):
+        if not any(u.GetAsyncKeyState(v) & 0x8000 for v in (0x10, 0x11, 0x12, 0x5B)):
+            break
+        time.sleep(0.05)
+    for v in vks:
+        u.keybd_event(v, 0, 0, 0)
+    for v in reversed(vks):
+        u.keybd_event(v, 0, 2, 0)
+
+def text_to_clipboard(text):
+    import win32clipboard
+    win32clipboard.OpenClipboard()
+    try:
+        win32clipboard.EmptyClipboard()
+        win32clipboard.SetClipboardData(win32clipboard.CF_UNICODETEXT, text)
+    finally:
+        win32clipboard.CloseClipboard()
+
+def clipboard_seq():
+    import ctypes
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+def clipboard_text():
+    import win32clipboard
+    try:
+        win32clipboard.OpenClipboard()
+    except Exception:
+        return None
+    try:
+        if win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
+            return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+        return None
+    finally:
+        win32clipboard.CloseClipboard()
+
+def send_to_app(name, launch, text, files, status=lambda m: None, press_enter=True):
+    """Uygulamayi acar/one getirir, ekleri ve metni yapistirir, Enter'a basar.
+    Acilinca one gelen programi hatirlar; her adimdan once onde hala o mu bakar, degilse durur. Donus: (tamam_mi, mesaj)."""
+    import time
+    before = fg_proc()
+    status(L(f"{name} açılıyor…", f"Opening {name}…"))
+    try:
+        os.startfile(launch)
+    except Exception:
+        return False, L(f"{name} açılamadı (kurulu mu?)", f"Could not open {name} (is it installed?)")
+    target, end = "", time.time() + 20
+    while time.time() < end:
+        time.sleep(0.3)
+        cur = fg_proc()
+        if cur and cur not in own_procs() and cur != before:     # yeni one gelen program = uygulama
+            target = cur; break
+    if not target:
+        return False, L(f"{name} öne gelmedi, hiçbir şey yapıştırılmadı", f"{name} did not come to the front, nothing was pasted")
+    def front():
+        return fg_proc() == target
+    time.sleep(2.5)                                   # sohbet kutusu hazir olsun
+    if files:
+        if not front():
+            return False, L("Başka pencereye geçildi, durdu", "Another window took focus, stopped")
+        status(L(f"📎 {len(files)} ek yapıştırılıyor…", f"📎 Pasting {len(files)} attachment(s)…"))
+        files_to_clipboard(files); time.sleep(0.2)
+        _keys(0x11, 0x56)
+        mb = sum(os.path.getsize(f) for f in files) / 1e6
+        time.sleep(min(45, 3 + 1.5 * len(files) + 0.8 * mb))   # yuklensin
+    if not front():
+        return False, L("Başka pencereye geçildi, metin yapıştırılmadı", "Another window took focus, text not pasted")
+    status(L("📝 Metin yapıştırılıyor…", "📝 Pasting text…"))
+    text_to_clipboard(text); time.sleep(0.2)
+    _keys(0x11, 0x56); time.sleep(1.2)
+    if press_enter:
+        if not front():
+            return False, L("Başka pencereye geçildi, Enter'a basılmadı", "Another window took focus, Enter not pressed")
+        _keys(0x0D)
+    return True, L(f"{name}'a gönderildi", f"Sent to {name}")
 
 
 def open_target(name):
@@ -562,6 +681,18 @@ class Preview(tk.Toplevel):
         ttk.Button(bot, text=L("Tamamını kopyala", "Copy all"), command=lambda: self.copy(False)).pack(side="right")
         self.att_btn = ttk.Button(bot, text=L("📎 Ekleri kopyala (dosya)", "📎 Copy attachments (files)"), command=self.copy_files)
         self.att_btn.pack(side="right", padx=(0, 12))
+        app_bar = ttk.Frame(self, padding=(10, 0, 10, 10)); app_bar.pack(fill="x", before=bot)
+        ttk.Label(app_bar, text=L("Masaüstü uygulamasına gönder:", "Send to desktop app:"), font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.apps = find_apps(self.settings)
+        last_app = self.settings.get("uygulama", "")
+        self.app_v = tk.StringVar(value=last_app if last_app in self.apps else next(iter(self.apps), ""))
+        self.app_cb = ttk.Combobox(app_bar, textvariable=self.app_v, values=list(self.apps), state="readonly", width=22)
+        self.app_cb.pack(side="left", padx=6)
+        ttk.Button(app_bar, text=L("➕ Başka uygulama…", "➕ Other app…"), command=self.add_app).pack(side="left")
+        self.send_files = tk.BooleanVar(value=True)
+        ttk.Checkbutton(app_bar, text=L("📎 ekleri dosya olarak ekle", "📎 attach the files"), variable=self.send_files).pack(side="left", padx=6)
+        ttk.Button(app_bar, text=L("🚀 Gönder…", "🚀 Send…"), command=self.send_app).pack(side="left", padx=6)
+        self.on_send = None
         self.bind("<Escape>", lambda e: self.destroy())
         self.rebuild()
         self.focus_force()
@@ -632,6 +763,76 @@ class Preview(tk.Toplevel):
         if errors:
             msg += L(f"  ({len(errors)} ek alınamadı)", f"  ({len(errors)} could not be read)")
         self.stats.config(text=msg)
+
+    def add_app(self):
+        """Listede olmayan uygulama: kullanici acar, one getirir; one gelen programin yolu kaydedilir."""
+        if not messagebox.askokcancel(L("Başka uygulama", "Other app"), L(
+                "Tamam'a bastıktan sonra 5 saniye içinde kullanmak istediğin AI uygulamasına tıkla (öne getir).\n"
+                "Önde olan program listeye eklenir.",
+                "After OK, click the AI app you want within 5 seconds (bring it to the front).\n"
+                "The program in front will be added to the list."), parent=self):
+            return
+        self.after(5000, self._grab_app)
+
+    def _grab_app(self):
+        import ctypes
+        from ctypes import wintypes
+        u, k = ctypes.windll.user32, ctypes.windll.kernel32
+        pid = wintypes.DWORD(); u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(pid))
+        h = k.OpenProcess(0x1000, False, pid.value); path = ""
+        if h:
+            buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+            k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)); k.CloseHandle(h); path = buf.value
+        name = os.path.splitext(os.path.basename(path))[0]
+        if not path or name.lower() in own_procs():
+            messagebox.showinfo("Inbox Radar", L("Önde bir uygulama bulunamadı, tekrar dene.", "No app found in front, try again."), parent=self); return
+        self.settings.setdefault("uygulamalar", {})[name] = path
+        save_settings(self.settings)
+        self.apps = find_apps(self.settings)
+        self.app_cb.config(values=list(self.apps)); self.app_v.set(name)
+        self.lift(); self.focus_force()
+
+    def send_app(self):
+        """Onay sorar; evet ise uygulamaya yapistirip Enter'a basar (ana pencere arka planda yapar ve kaydeder)."""
+        app = self.app_v.get()
+        if app not in self.apps:
+            messagebox.showinfo("Inbox Radar", L("Önce bir uygulama seç (ya da ➕ ile ekle).", "Choose an app first (or add one with ➕)."), parent=self); return
+        sk = self.scope_key()
+        text = self.txt.get("1.0", "end").strip() + "\n"
+        rows = self.rows_for(sk) or []
+        if not rows:
+            return
+        att_rows = rows[-1:] if sk == "chain" else rows
+        att_rows = [r for r in att_rows if any(a and not SKIP_ATT.search(a) for a in (r[6] or "").split(", "))]
+        names = [a for r in att_rows for a in (r[6] or "").split(", ") if a and not SKIP_ATT.search(a)] if self.send_files.get() else []
+        head = "\n".join(l for l in text.splitlines() if l.strip())[:300]
+        msg = (L(f"“{app}” uygulamasında AÇIK OLAN SOHBETE yapıştırılıp GÖNDERİLECEK:\n\n", f"This will be pasted into the OPEN CHAT of “{app}” and SENT:\n\n")
+               + (L(f"📎 {len(names)} ek: ", f"📎 {len(names)} attachment(s): ") + ", ".join(names)[:300] + "\n" if names else L("📎 ek yok\n", "📎 no attachments\n"))
+               + L(f"📝 metin: {self.n_mails} mail, ~{tokens(text):,} token\n\n", f"📝 text: {self.n_mails} mail(s), ~{tokens(text):,} tokens\n\n").replace(",", ".")
+               + L("İlk satırlar:\n", "First lines:\n") + head
+               + L("\n\nSon kez: emin misin? Gönderirken klavyeye/fareye dokunma.",
+                   "\n\nLast check: are you sure? Don't touch keyboard/mouse while it sends."))
+        if not messagebox.askyesno(L("Emin misin?", "Are you sure?"), msg, parent=self, icon="warning"):
+            return
+        files = []
+        if names:
+            self.config(cursor="watch"); self.update_idletasks()
+            try:
+                _, files, errors = save_attachments(att_rows)
+            except Exception as e:
+                self.config(cursor="")
+                messagebox.showinfo("Inbox Radar", L("Ekler alınamadı (Outlook açık mı?): ", "Could not get attachments (is Outlook running?): ") + str(e)[:80], parent=self)
+                return
+            self.config(cursor="")
+        self.settings.update(uygulama=app, seviye=self.level_key(), dil=self.lang.get())
+        save_settings(self.settings)
+        info = {"app": app, "launch": self.apps[app], "text": text, "files": files, "rows": rows, "scope": sk,
+                "request": self.tmpl.get() if self.tmpl.get() in self.templates else ""}
+        self.destroy()
+        if self.on_send:
+            self.on_send(info)
+        else:
+            send_to_app(app, self.apps[app], text, files)
 
     def copy(self, selected_only):
         if selected_only:
