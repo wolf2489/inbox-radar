@@ -167,15 +167,14 @@ def own_procs():
 def fg_proc():
     """One gelen pencerenin program adi (kucuk harf, .exe'siz)."""
     import ctypes
-    from ctypes import wintypes
     u, k = ctypes.windll.user32, ctypes.windll.kernel32
-    pid = wintypes.DWORD()
+    pid = ctypes.c_ulong()
     u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(pid))
     h = k.OpenProcess(0x1000, False, pid.value)
     if not h:
         return ""
     try:
-        buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+        buf, n = ctypes.create_unicode_buffer(520), ctypes.c_ulong(520)
         k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n))
         return os.path.splitext(os.path.basename(buf.value))[0].lower()
     finally:
@@ -806,12 +805,11 @@ class Preview(tk.Toplevel):
 
     def _grab_app(self):
         import ctypes
-        from ctypes import wintypes
         u, k = ctypes.windll.user32, ctypes.windll.kernel32
-        pid = wintypes.DWORD(); u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(pid))
+        pid = ctypes.c_ulong(); u.GetWindowThreadProcessId(u.GetForegroundWindow(), ctypes.byref(pid))
         h = k.OpenProcess(0x1000, False, pid.value); path = ""
         if h:
-            buf, n = ctypes.create_unicode_buffer(520), wintypes.DWORD(520)
+            buf, n = ctypes.create_unicode_buffer(520), ctypes.c_ulong(520)
             k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)); k.CloseHandle(h); path = buf.value
         name = os.path.splitext(os.path.basename(path))[0]
         if not path or name.lower() in own_procs():
