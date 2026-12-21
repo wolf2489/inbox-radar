@@ -20,7 +20,7 @@ if not exist "%VENV%\Scripts\python.exe" (
   --add-data "%~dp0Inbox Radar - Dinleyici.pyw;." ^
   --add-data "%~dp0Inbox Radar - Arama Penceresi.pyw;." ^
   --hidden-import win32com --hidden-import win32com.client --hidden-import pythoncom --hidden-import pywintypes ^
-  --hidden-import win32event --hidden-import win32api --hidden-import winerror ^
+  --hidden-import win32event --hidden-import win32api --hidden-import win32clipboard --hidden-import winerror ^
   --hidden-import sqlite3 --hidden-import tkinter --hidden-import tkinter.ttk --hidden-import tkinter.messagebox --hidden-import tkinter.simpledialog --hidden-import tkinter.filedialog ^
   --hidden-import docx --hidden-import openpyxl --hidden-import openpyxl.styles --hidden-import pptx --hidden-import pypdf ^
   --collect-data docx --collect-data pptx ^

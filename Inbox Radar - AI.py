@@ -337,6 +337,61 @@ def attachment_texts(entry_id, store_id, level="Normal"):
         shutil.rmtree(tmp, ignore_errors=True)
     return out
 
+ATT_DIR_PREFIX = "inboxradar-ek-"
+
+def clean_old_att_dirs(max_age=3600):
+    """Daha once panoya kopyalanan eklerin gecici klasorlerini siler (1 saatten eskiler)."""
+    import tempfile, shutil, time
+    root = tempfile.gettempdir()
+    for n in os.listdir(root):
+        p = os.path.join(root, n)
+        if n.startswith(ATT_DIR_PREFIX) and os.path.isdir(p) and time.time() - os.path.getmtime(p) > max_age:
+            shutil.rmtree(p, ignore_errors=True)
+
+def save_attachments(rows):
+    """Eklerin KOPYASINI gecici klasore kaydeder (Outlook'taki mail degismez). Donus: (klasor, dosyalar, hatalar)."""
+    import tempfile, win32com.client
+    clean_old_att_dirs()
+    app = win32com.client.GetActiveObject("Outlook.Application")
+    ns = app.GetNamespace("MAPI")
+    tmp = tempfile.mkdtemp(prefix=ATT_DIR_PREFIX)
+    files, errors, used = [], [], set()
+    for r in rows:
+        try:
+            it = ns.GetItemFromID(r[8], r[9])
+            n_att = it.Attachments.Count
+        except Exception as e:
+            errors.append(f"{r[1]}: {str(e)[:60]}"); continue
+        for i in range(1, n_att + 1):
+            try:
+                a = it.Attachments.Item(i)
+                name = re.sub(r'[\\/:*?"<>|]', "_", a.FileName or f"ek{i}").strip() or f"ek{i}"
+                if SKIP_ATT.search(name):
+                    continue
+                base, ext = os.path.splitext(name); k = 2
+                while name.lower() in used:
+                    name = f"{base} ({k}){ext}"; k += 1
+                used.add(name.lower())
+                path = os.path.join(tmp, name)
+                a.SaveAsFile(path)
+                files.append(path)
+            except Exception as e:
+                errors.append(f"{r[1]} ek {i}: {str(e)[:60]}")
+    return tmp, files, errors
+
+def files_to_clipboard(paths):
+    """Dosyalari panoya Explorer'daki 'Kopyala' gibi koyar (CF_HDROP): AI sohbetinde Ctrl+V ile eklenir."""
+    import struct, win32clipboard
+    data = struct.pack("Iiiii", 20, 0, 0, 0, 1) + ("\0".join(paths) + "\0\0").encode("utf-16-le")
+    effect = win32clipboard.RegisterClipboardFormat("Preferred DropEffect")
+    win32clipboard.OpenClipboard()
+    try:
+        win32clipboard.EmptyClipboard()
+        win32clipboard.SetClipboardData(win32clipboard.CF_HDROP, data)
+        win32clipboard.SetClipboardData(effect, struct.pack("I", 1))
+    finally:
+        win32clipboard.CloseClipboard()
+
 def extract_text(path, ext, max_rows=200):
     if ext in (".txt", ".csv", ".md", ".log", ".xml", ".json"):
         return open(path, encoding="utf-8", errors="replace").read()
@@ -505,6 +560,8 @@ class Preview(tk.Toplevel):
         ttk.Button(bot, text=L("Vazgeç", "Cancel"), command=self.destroy).pack(side="right")
         ttk.Button(bot, text=L("Seçili kısmı kopyala", "Copy selection"), command=lambda: self.copy(True)).pack(side="right", padx=6)
         ttk.Button(bot, text=L("Tamamını kopyala", "Copy all"), command=lambda: self.copy(False)).pack(side="right")
+        self.att_btn = ttk.Button(bot, text=L("📎 Ekleri kopyala (dosya)", "📎 Copy attachments (files)"), command=self.copy_files)
+        self.att_btn.pack(side="right", padx=(0, 12))
         self.bind("<Escape>", lambda e: self.destroy())
         self.rebuild()
         self.focus_force()
@@ -548,6 +605,33 @@ class Preview(tk.Toplevel):
         warn = L("  ⚠ çok uzun, AI'a sığmayabilir", "  ⚠ very long, may not fit the AI") if t > 150000 else ""
         notes = ("  · " + "; ".join(self.notes)) if getattr(self, "notes", None) else ""
         self.stats.config(text=f"{getattr(self, 'n_mails', 0)} mail · ~{t:,} token{saved}{warn}{notes}".replace(",", "."))
+
+    def copy_files(self):
+        """Eklerin kendisini dosya olarak panoya koyar; pencere acik kalir, sonra metin de kopyalanabilir."""
+        sk = self.scope_key()
+        rows = self.rows_for(sk) or []
+        if sk == "chain":
+            rows = rows[-1:]
+        rows = [r for r in rows if any(a and not SKIP_ATT.search(a) for a in (r[6] or "").split(", "))]
+        if not rows:
+            self.stats.config(text=L("Bu kapsamda gönderilecek ek yok (imza resimleri atlanır)",
+                                     "No attachments in this scope (signature images are skipped)")); return
+        self.config(cursor="watch"); self.update_idletasks()
+        try:
+            _, files, errors = save_attachments(rows)
+            if files:
+                files_to_clipboard(files)
+        except Exception as e:
+            self.stats.config(text=L("Ekler alınamadı (Outlook açık mı?): ", "Could not get attachments (is Outlook running?): ") + str(e)[:60]); return
+        finally:
+            self.config(cursor="")
+        if not files:
+            self.stats.config(text=L("Ekler alınamadı: ", "Could not get attachments: ") + "; ".join(errors)[:120]); return
+        msg = L(f"📎 {len(files)} ek panoya kopyalandı → AI sohbetinde Ctrl+V. Sonra “Tamamını kopyala” ile metni de gönder.",
+                f"📎 {len(files)} attachment(s) copied → Ctrl+V in the AI chat. Then send the text with “Copy all”.")
+        if errors:
+            msg += L(f"  ({len(errors)} ek alınamadı)", f"  ({len(errors)} could not be read)")
+        self.stats.config(text=msg)
 
     def copy(self, selected_only):
         if selected_only:
