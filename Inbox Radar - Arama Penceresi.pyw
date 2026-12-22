@@ -109,6 +109,8 @@ def set_startup(on):
 
 
 class App:
+    hint = staticmethod(ai.hint)          # paneller de ayni "?" isaretini kullanir
+
     def __init__(self, root):
         self.root = root
         self.db = ortak.connect()
@@ -140,9 +142,9 @@ class App:
         e.pack(side="left", fill="x", expand=True, padx=(6, 10)); e.focus()
         self.q.trace_add("write", lambda *a: self.schedule())
         ttk.Button(top, text="💾", width=3, command=self.save_search).pack(side="left", padx=(0, 8))
-        ttk.Label(top, text=L("boşluk = VE  ·  virgül = VEYA  ·  -kelime = hariç  ·  \"…\" = aynen  ·  not:kelime",
-                              "space = AND  ·  comma = OR  ·  -word = exclude  ·  \"…\" = exact  ·  not:word"),
-                  foreground="#777").pack(side="left", padx=(0, 14))
+        ai.hint(top, L("boşluk = VE\nvirgül = VEYA\n-kelime = hariç\n\"…\" = aynen\nnot:kelime = notlarında ara\n\n💾 = bu aramayı kaydet",
+                       "space = AND\ncomma = OR\n-word = exclude\n\"…\" = exact\nnot:word = search in your notes\n\n💾 = save this search")
+                ).pack(side="left", padx=(0, 14))
         ttk.Label(top, text=L("Posta kutusu:", "Mailbox:")).pack(side="left")
         self.store_btn = ttk.Button(top, text=ALL + " ▾", width=30, command=self.store_dialog)
         self.store_btn.pack(side="left", padx=(6, 0))
@@ -195,10 +197,13 @@ class App:
         self.mailf.pack(fill="both", expand=True)
         ttk.Label(bar, text=L("Güncelleme:", "Update:")).pack(side="left")
         self.mode = tk.StringVar(value=self.meta("mode", "anlik"))
-        ttk.Radiobutton(bar, text=L("Anlık (arka planda dinler)", "Live (listens in background)"), value="anlik",
+        ttk.Radiobutton(bar, text=L("Anlık", "Live"), value="anlik",
                         variable=self.mode, command=self.change_mode).pack(side="left", padx=6)
-        ttk.Radiobutton(bar, text=L("Elle (sadece ben isteyince)", "Manual (only when I ask)"), value="elle",
+        ttk.Radiobutton(bar, text=L("Elle", "Manual"), value="elle",
                         variable=self.mode, command=self.change_mode).pack(side="left", padx=6)
+        ai.hint(bar, L("Anlık: arka planda dinler, yeni mail gelince ekler.\nElle: sadece sen “Şimdi güncelle”ye basınca okur.",
+                       "Live: listens in the background and adds new mails.\nManual: reads only when you press “Update now”.")
+                ).pack(side="left", padx=(2, 0))
         self.btn = ttk.Button(bar, text=L("Şimdi güncelle", "Update now"), command=self.update_now)
         self.btn.pack(side="left", padx=10)
         self.status = ttk.Label(bar, text="", foreground="#555")
@@ -237,9 +242,8 @@ class App:
         ttk.Button(tb, text=L("Outlook'ta aç", "Open in Outlook"), command=self.open_in_outlook).pack(side="left")
         ttk.Button(tb, text=L("AI'a gönder…", "Send to AI…"), command=lambda: self.open_ai("only")).pack(side="left", padx=6)
         ttk.Button(tb, text=L("📊 Excel'e aktar", "📊 Export to Excel"), command=self.export_list).pack(side="left")
-        ttk.Label(tb, text=L("  çift tık: Outlook'ta aç  ·  sağ tık: aksiyon, etiket, filtre, AI  ·  Ctrl: çoklu seçim",
-                         "  double-click: open in Outlook  ·  right-click: action, tag, filter, AI  ·  Ctrl: multi-select"),
-                  foreground="#777").pack(side="left")
+        ai.hint(tb, L("Çift tık: Outlook'ta aç\nSağ tık: aksiyon, etiket, filtre, AI\nCtrl: çoklu seçim",
+                      "Double-click: open in Outlook\nRight-click: action, tag, filter, AI\nCtrl: multi-select")).pack(side="left", padx=8)
         lp = ttk.PanedWindow(rf, orient="horizontal"); lp.pack(fill="both", expand=True)
         mf = ttk.Frame(lp); lp.add(mf, weight=3)
         nf = ttk.Frame(lp, padding=(8, 0, 0, 0)); lp.add(nf, weight=1)
@@ -342,14 +346,14 @@ class App:
         ttk.Button(bf, text=L("Hepsini göster", "Show all"), command=lambda: set_all(show_v, True)).pack(side="left")
         ttk.Button(bf, text=L("Hepsini takip et", "Follow all"), command=lambda: set_all(follow_v, True)).pack(side="left", padx=6)
         ttk.Button(bf, text=L("Kapat", "Close"), command=w.destroy).pack(side="right")
-        ttk.Label(fr, foreground="#666", justify="left", text=L(
+        ai.hint(bf, L(
             "Göster: aramada bu kutunun mailleri listelensin.\n"
             "Takip et: yeni mailler bu kutudan okunsun. Kaldırınca eski mailler veritabanında kalır, sadece yenileri eklenmez.\n"
             "Anlık modda değişiklik ~30 sn içinde uygulanır; Elle modda bir sonraki “Şimdi güncelle”de.",
             "Show: list this mailbox's mails in the search.\n"
             "Follow: read new mails from this mailbox. Unticking keeps old mails in the database, only new ones stop.\n"
             "In live mode the change applies within ~30 s; in manual mode at the next “Update now”.")
-        ).grid(row=i + 1, column=0, columnspan=4, sticky="w")
+        ).pack(side="left", padx=6)
         w.bind("<Escape>", lambda e: w.destroy())
         w.grab_set(); w.focus_force()
 
@@ -365,7 +369,7 @@ class App:
         if getattr(self, "onem_busy", False):
             return
         if not self.db.execute("select 1 from mails where onem is null limit 1").fetchone() and \
-                self.meta("onem_v", "").startswith(ortak.ONEM_RULES + "|"):
+                self.meta("onem_v", "").startswith(ortak.ONEM_RULES + "|") and ortak.me_ready(self.db):
             return
         self.onem_busy = True
         def work():
@@ -403,7 +407,7 @@ class App:
                           ("stores", L("📁  Posta kutuları", "📁  Mailboxes"))]
         for key, text in self.nav_items:
             self.nav.insert("", "end", iid=key, text=text, open=True)
-        ttk.Label(parent, foreground="#777", wraplength=230, justify="left", text=L(
+        ai.hint(parent, L(
             f"↩ ★ maillerde soru/istek olup senin cevaplamadıkların\n⏳ senin sorduğun, {self.WAIT_DAYS}+ gündür cevap gelmeyenler\n(son {self.REPLY_DAYS} gün)",
             f"↩ ★ mails with a question/request you haven't answered\n⏳ your questions with no reply for {self.WAIT_DAYS}+ days\n(last {self.REPLY_DAYS} days)")
         ).pack(anchor="w", pady=(6, 0))
@@ -1489,7 +1493,8 @@ class App:
         st = self.meta("status", "")
         lu = self.meta("last_update", "")
         n = self.db.execute("select count(*) from mails").fetchone()[0]
-        seen = (n, self.meta("dates_fixed", ""))   # tarihler duzeltildiyse de liste tazelensin
+        # tarihler duzeltildiyse, gonderilmis klasoru ogrenildiyse ya da ilk tarama bittiyse de liste tazelensin
+        seen = (n, self.meta("dates_fixed", ""), self.meta("sent_folders", ""), self.meta("full_done", ""))
         if not once and getattr(self, "last_n", None) not in (None, seen):
             self.load_stores(); self.search()   # yeni mail geldi: listeyi tazele
             self.start_onem(); self.refresh_nav()

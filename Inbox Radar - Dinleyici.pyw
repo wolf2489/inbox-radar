@@ -250,12 +250,20 @@ class Runner:
         self.ns = self.app.GetNamespace("MAPI")
         self.skip = read_skip(self.state)
         self.store_map, all_names = {}, []
+        try:
+            sent = set(json.loads(self.state.get("sent_folders", "[]") or "[]"))
+        except Exception:
+            sent = set()
         for st in com_list(safe(lambda: self.ns.Stores, None)):
             name, sid = safe(lambda: st.DisplayName), safe(lambda: st.StoreID)
             if name:
                 all_names.append(name)
             if name and sid and name not in self.skip:
                 self.store_map[sid] = name
+                p = safe(lambda: st.GetDefaultFolder(5).FolderPath)      # olFolderSentMail: adi her dilde farkli
+                if p:
+                    sent.add(p)
+        self.state.set("sent_folders", json.dumps(sorted(sent), ensure_ascii=False))   # "ben kimim" buradan ogrenilir
         self.state.set("stores_all", json.dumps(all_names, ensure_ascii=False))   # pencere listede gostersin
         if not (self.once or self.test_limit):
             AppEvents.ctx = self; ItemsEvents.ctx = self

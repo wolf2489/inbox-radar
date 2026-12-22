@@ -79,19 +79,42 @@ def org_name(name):
 MAX_RCPT = 4          # Kime + CC toplam bu kadar ya da daha az kisiyse "bana ozel" sayilir
 
 
-def me_identity(db, refresh=False):
-    """Kullaniciyi Gonderilmis Ogeler'den tanir (kod icinde isim yok): (isimler, adresler, ilk_adlar)."""
+def _meta(db, k):
+    r = db.execute("select v from meta where k=?", (k,)).fetchone()
+    return r[0] if r else ""
+
+
+def _me_saved(db):
     import json
-    if not refresh:
-        r = db.execute("select v from meta where k='me'").fetchone()
-        if r:
-            try:
-                d = json.loads(r[0]); return d["names"], d["addrs"], d["first"]
-            except Exception:
-                pass
+    try:
+        d = json.loads(_meta(db, "me"))
+        return d if isinstance(d["names"], list) and "addrs" in d and "first" in d else {}
+    except Exception:
+        return {}
+
+
+def me_ready(db):
+    """Kullanici kesin tanindi mi? Bos kayit (veritabani bosken acilmis) ya da ilk tarama surerken
+    hesaplanan kayit kesin degildir: mailler geldikce yeniden bakilir."""
+    d = _me_saved(db)
+    return bool(d.get("names")) and d.get("final", True)
+
+
+def me_identity(db, refresh=False):
+    """Kullaniciyi Gonderilmis Ogeler'den tanir (kod icinde isim yok): (isimler, adresler, ilk_adlar).
+    Klasorun yolunu dinleyici Outlook'tan sorar (meta 'sent_folders'), yani dile bagli degil."""
+    import json
+    old = _me_saved(db)
+    if not refresh and me_ready(db):
+        return old["names"], old["addrs"], old["first"]
+    try:
+        sent = [str(p) for p in json.loads(_meta(db, "sent_folders") or "[]")]
+    except Exception:
+        sent = []
     rows = db.execute("select sender, count(*) c from mails where folder like '%Gönderilmiş Öğeler' or folder like '%Sent Items' "
                       "or folder like '%Gesendete Elemente' or folder like '%Elementos enviados' "
-                      "group by sender order by c desc limit 20").fetchall()
+                      f"or folder in ({','.join('?' * len(sent))}) "
+                      "group by sender order by c desc limit 20", sent).fetchall()
     total = sum(c for _, c in rows) or 1
     names, addrs = [], []
     for snd, c in rows:
@@ -105,12 +128,13 @@ def me_identity(db, refresh=False):
         if a and a.lower() not in addrs:
             addrs.append(a.lower())
     first = sorted({n.split()[0] for n in names if n.split() and len(n.split()[0]) >= 3})
-    try:
-        db.execute("insert or replace into meta values ('me', ?)",
-                   (json.dumps({"names": names, "addrs": addrs, "first": first}, ensure_ascii=False),))
-        db.commit()
-    except Exception:
-        pass
+    new = {"names": names, "addrs": addrs, "first": first, "final": bool(names and _meta(db, "full_done"))}
+    if new != old:
+        try:
+            db.execute("insert or replace into meta values ('me', ?)", (json.dumps(new, ensure_ascii=False),))
+            db.commit()
+        except Exception:
+            pass
     return names, addrs, first
 
 

@@ -106,6 +106,31 @@ def SCOPES():
             "thread": L("Tüm konu: aynı konudaki her mail ayrı", "Whole thread: each mail of the subject"),
             "sel": L("Listede seçili mailler", "Mails selected in the list")}
 
+def hint(parent, text):
+    """Kucuk "?" isareti: aciklama ekranda yer kaplamaz, uzerine gelince ya da tiklayinca gorunur."""
+    q = tk.Label(parent, text="?", font=("Segoe UI", 9, "bold"), fg="#1F4E78", bg="#DCE6F1", width=2, cursor="question_arrow")
+    q.tip = None
+    def hide(e=None):
+        if q.tip is not None:
+            q.tip.destroy(); q.tip = None
+    def show(e=None):
+        if q.tip is not None:
+            return
+        w = q.tip = tk.Toplevel(q); w.withdraw(); w.overrideredirect(True); w.attributes("-topmost", True)
+        tk.Label(w, text=text, justify="left", wraplength=460, font=("Segoe UI", 10), bg="#FFFFE8", fg="#222",
+                 relief="solid", borderwidth=1, padx=10, pady=8).pack()
+        w.update_idletasks()
+        x, y = q.winfo_rootx(), q.winfo_rooty() + q.winfo_height() + 4
+        right = q.winfo_vrootx() + q.winfo_vrootwidth()
+        if x + w.winfo_reqwidth() > right:
+            x = right - w.winfo_reqwidth() - 4
+        if y + w.winfo_reqheight() > q.winfo_screenheight() - 40:      # altta yer yoksa ustte ac
+            y = q.winfo_rooty() - w.winfo_reqheight() - 4
+        w.geometry(f"+{x}+{y}"); w.deiconify()
+    q.bind("<Enter>", show); q.bind("<Leave>", hide); q.bind("<Button-1>", show); q.bind("<Destroy>", hide)
+    return q
+
+
 def LEVELS():
     return {"Sade": L("Sade", "Lean"), "Normal": L("Normal", "Normal"), "Tam": L("Tam (temizlik yok)", "Full (no cleanup)")}
 
@@ -688,9 +713,8 @@ class Preview(tk.Toplevel):
         info = ttk.Frame(self, padding=(10, 0, 10, 4)); info.pack(fill="x")
         self.stats = ttk.Label(info, text="", font=("Segoe UI", 10, "bold"))
         self.stats.pack(side="left")
-        ttk.Label(info, text=L("   Metni düzenleyebilirsin. Sadece bir kısmını göndermek için fareyle seç → “Seçili kısmı kopyala”.",
-                               "   You can edit the text. To send only part of it, select it with the mouse → “Copy selection”."),
-                  foreground="#666").pack(side="left")
+        hint(info, L("Metni düzenleyebilirsin.\nSadece bir kısmını göndermek için fareyle seç → “Seçili kısmı kopyala”.",
+                     "You can edit the text.\nTo send only part of it, select it with the mouse → “Copy selection”.")).pack(side="left", padx=8)
 
         tf = ttk.Frame(self, padding=(10, 0, 10, 0)); tf.pack(fill="both", expand=True)
         self.txt = tk.Text(tf, wrap="word", font=("Consolas", 10), undo=True, padx=8, pady=6)

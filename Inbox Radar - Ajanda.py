@@ -153,14 +153,20 @@ def make(L, ortak, app):
         return t
 
     # ======================================================== AKSIYONLAR
+    hint = app.hint
+
+    def panel_title(panel, text, tip):
+        """Ekran basligi; aciklamasi yanindaki "?" isaretinde."""
+        f = ttk.Frame(panel); f.pack(fill="x", pady=(0, 6))
+        ttk.Label(f, text=text, font=("Segoe UI", 14, "bold")).pack(side="left")
+        hint(f, tip).pack(side="left", padx=8)
+
     class ActionsPanel(ttk.Frame):
         def __init__(self, master):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
-            ttk.Label(self, text=L("⚑ Aksiyonlar", "⚑ Actions"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("Sağ tık → “Aksiyon listesine ekle” ile gelir. Bitince “Bitti” (ya da Delete). Outlook'ta hiçbir şey değişmez.",
-                                   "Added via right-click → “Add to actions”. When finished: “Done” (or Delete). Nothing changes in Outlook."),
-                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            panel_title(self, L("⚑ Aksiyonlar", "⚑ Actions"), L("Sağ tık → “Aksiyon listesine ekle” ile gelir. Bitince “Bitti” (ya da Delete). Outlook'ta hiçbir şey değişmez.",
+                                   "Added via right-click → “Add to actions”. When finished: “Done” (or Delete). Nothing changes in Outlook."))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Button(bar, text=L("✓ Bitti", "✓ Done"), command=self.done).pack(side="left")
             ttk.Button(bar, text=L("Son tarih…", "Due date…"), command=self.set_due).pack(side="left", padx=6)
@@ -318,10 +324,8 @@ def make(L, ortak, app):
         def __init__(self, master):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
-            ttk.Label(self, text=L("📅 Yaklaşanlar", "📅 Upcoming"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("Outlook takviminden (sadece okunur). Bir toplantı seçip “İlgili mailler” → toplantıya hazırlık.",
-                                   "From the Outlook calendar (read only). Select a meeting → “Related mails” to prepare."),
-                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            panel_title(self, L("📅 Yaklaşanlar", "📅 Upcoming"), L("Outlook takviminden (sadece okunur). Bir toplantı seçip “İlgili mailler” → toplantıya hazırlık.",
+                                   "From the Outlook calendar (read only). Select a meeting → “Related mails” to prepare."))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Label(bar, text=L("Aralık:", "Range:")).pack(side="left")
             self.rng = {L("Bugün", "Today"): 1, L("3 gün", "3 days"): 3, L("7 gün", "7 days"): 7,
@@ -439,10 +443,8 @@ def make(L, ortak, app):
         def __init__(self, master):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
-            ttk.Label(self, text=L("👤 Kişiler", "👤 People"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Çift tık → o kişiden gelen mailler.",
-                                   "People who mail me (system addresses excluded). Double-click → mails from that person."),
-                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            panel_title(self, L("👤 Kişiler", "👤 People"), L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Çift tık → o kişiden gelen mailler.",
+                                   "People who mail me (system addresses excluded). Double-click → mails from that person."))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
             self.q = tk.StringVar(); self.q.trace_add("write", lambda *a: self.fill())
@@ -610,12 +612,10 @@ def make(L, ortak, app):
         def __init__(self, master):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
-            ttk.Label(self, text=L("🤖 AI geçmişi", "🤖 AI history"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("AI'a gönderdiklerin ve cevapları. Cevap: AI uygulamasında cevabın “Kopyala” düğmesine bas, Inbox Radar yakalar "
+            panel_title(self, L("🤖 AI geçmişi", "🤖 AI history"), L("AI'a gönderdiklerin ve cevapları. Cevap: AI uygulamasında cevabın “Kopyala” düğmesine bas, Inbox Radar yakalar "
                                    "(ya da sonradan “📥 Panodakini cevap yap”). Sen silene kadar durur.",
                                    "What you sent to AI and the answers. Answer: press “Copy” under the answer in the AI app, Inbox Radar catches it "
-                                   "(or later “📥 Use clipboard as answer”). Kept until you delete it."),
-                      foreground="#666", wraplength=1100, justify="left").pack(anchor="w", pady=(0, 6))
+                                   "(or later “📥 Use clipboard as answer”). Kept until you delete it."))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Button(bar, text=L("📋 Cevabı kopyala", "📋 Copy answer"), command=self.copy_answer).pack(side="left")
             ttk.Button(bar, text=L("📥 Panodakini cevap yap", "📥 Use clipboard as answer"), command=self.paste_answer).pack(side="left", padx=6)
@@ -733,10 +733,8 @@ def make(L, ortak, app):
         def __init__(self, master):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
-            ttk.Label(self, text=L("🗂 Gruplar", "🗂 Groups"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("Grubu açmak için ▸ işaretine bas. Maile çift tık → o maile gider.",
-                                   "Press ▸ to open a group. Double-click a mail → go to that mail."),
-                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            panel_title(self, L("🗂 Gruplar", "🗂 Groups"), L("Grubu açmak için ▸ işaretine bas. Maile çift tık → o maile gider.",
+                                   "Press ▸ to open a group. Double-click a mail → go to that mail."))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             self.keys = {L("Kişi", "Person"): "person", L("Mail adresi", "Mail address"): "addr", L("Firma (alan adı)", "Company (domain)"): "domain",
                          L("Konu", "Subject"): "topic", L("Ay", "Month"): "month", L("Klasör", "Folder"): "folder"}
