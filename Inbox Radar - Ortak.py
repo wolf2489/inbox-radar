@@ -210,6 +210,53 @@ def sender_key(sender):
     return (m.group(1) if m else re.sub(r"\s*<.*>$", "", sender or "")).strip().lower()
 
 
+# ---- alttaki (alintilanan) mailler: baslik bloklarini tanir, sadece gosterim icin
+_LBL = {"from": "from kimden gönderen de von da", 
+        "date": "sent date gönderilme gönderilenler tarih enviado|enviado el|enviada|enviada em|enviados|enviat el|fecha|data|gesendet|datum|envoyé|inviato",
+        "to": "to kime para an à a per", "cc": "cc bilgi kk", "subj": "subject konu asunto assunto betreff objet oggetto tema",
+        "etc": "importance önem importancia wichtigkeit attachments ekler when where cuándo ubicación"}
+_LBL = {w: k for k, v in _LBL.items() for w in v.replace("|", " | ").split(" ") if w and w != "|"}
+_LBL.update({"enviado el": "date", "enviada em": "date", "enviat el": "date"})
+_HDR = re.compile(r"^[ \t>*]*([^\W\d_]{1,14}(?: [^\W\d_]{2,3})?)[ \t]*\*?:\*?[ \t]*(.*)$")
+
+def _label(line):
+    m = _HDR.match(line)
+    return (_LBL.get(m.group(1).replace("İ", "i").lower()), m.group(1), m.group(2).strip()) if m else (None, "", "")
+
+def split_thread(body):
+    """Govdeyi alt maillere ayirir: [(None, metin), (baslik, metin), ...]. baslik = [(tur, etiket, deger), ...].
+    Emin olunmayan yer baslik sayilmaz, metinde oldugu gibi kalir (Kimden + tarih + Kime/CC sart)."""
+    lines, out, start, head, i = (body or "").splitlines(), [], 0, None, 0
+    while i < len(lines):
+        if _label(lines[i])[0] != "from":
+            i += 1; continue
+        fields, j, end = [list(_label(lines[i]))], i + 1, i + 1
+        table = not fields[0][2]                         # tablo bicimi: etiket ve deger ayri satirlarda, arada bos satir
+        while j < len(lines) and j < i + 60:
+            s = lines[j].strip()
+            if not s:
+                if not table:
+                    break
+                j += 1; continue
+            k, lab, val = _label(lines[j])
+            if k and k != "from" and k not in [f[0] for f in fields if f[0] != "etc"]:
+                if fields[-1][0] in ("subj", "etc") and k != "etc":
+                    break
+                fields.append([k, lab, val])
+            elif not fields[-1][2] or fields[-1][0] in ("to", "cc"):
+                fields[-1][2] = (fields[-1][2] + " " + s).strip()      # alt satira tasan liste
+            else:
+                break
+            j += 1; end = j
+        kinds = [f[0] for f in fields]
+        if "date" in kinds and ("to" in kinds or "cc" in kinds) and "subj" in kinds and fields[0][2]:
+            out.append((head, "\n".join(lines[start:i])))
+            head, start, i = [tuple(f) for f in fields], end, end
+        else:
+            i += 1
+    out.append((head, "\n".join(lines[start:])))
+    return out
+
 def smtp_of(sender):
     m = re.search(r"<([^<>]+@[^<>]+)>\s*$", sender or "")
     return m.group(1) if m else ""

@@ -103,6 +103,10 @@ def make(L, ortak, app):
     def name_of(sender):
         return re.sub(r"\s*<.*>$", "", sender or "").strip()
 
+    def person_key(name):
+        """Karsilastirma icin ad: 'Ad Soyad (Firma)' ve 'Ad Soyad.' da ayni kisi sayilir."""
+        return ortak.norm(re.sub(r"\s*\([^)]*\)\s*$", "", name_of(name.strip()).strip("'\" ")).strip(" ."))
+
     def sort_key(v):
         """Siralama: bos en sona, tarih (gg.aa.yyyy) tarih gibi, sayi sayi gibi, gerisi alfabetik."""
         v = str(v).strip()
@@ -436,8 +440,8 @@ def make(L, ortak, app):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
             ttk.Label(self, text=L("👤 Kişiler", "👤 People"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Çift tık → o kişiyle tüm yazışmalar.",
-                                   "People who mail me (system addresses excluded). Double-click → all mails with that person."),
+            ttk.Label(self, text=L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Kişiye tıkla → onunla tüm yazışmalar.",
+                                   "People who mail me (system addresses excluded). Click a person → all mails with them."),
                       foreground="#666").pack(anchor="w", pady=(0, 6))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
@@ -446,7 +450,7 @@ def make(L, ortak, app):
             ttk.Label(bar, text=L("Dönem:", "Period:")).pack(side="left", padx=(12, 0))
             self.per = {L("Son 30 gün", "Last 30 days"): 30, L("Son 90 gün", "Last 90 days"): 90,
                         L("Son 1 yıl", "Last year"): 365, L("Tümü", "All"): 36500}
-            self.per_v = tk.StringVar(value=L("Son 90 gün", "Last 90 days"))
+            self.per_v = tk.StringVar(value=L("Son 30 gün", "Last 30 days"))
             cb = ttk.Combobox(bar, textvariable=self.per_v, values=list(self.per), state="readonly", width=12)
             cb.pack(side="left", padx=6); cb.bind("<<ComboboxSelected>>", lambda e: self.load())
             ttk.Button(bar, text=L("📊 Excel", "📊 Excel"), command=self.export).pack(side="left", padx=6)
@@ -458,12 +462,13 @@ def make(L, ortak, app):
                      "mine": L("Benim son mailim", "My last mail"), "acts": L("Açık aksiyon", "Open actions")}
             self.t = tree(tf, cols, heads, {"name": 220, "addr": 260, "n": 70, "star": 90, "last": 130, "mine": 130, "acts": 90})
             self.t.configure(selectmode="browse")
-            self.t.bind("<Double-1>", lambda e: self.open_person())
+            self.t.bind("<ButtonRelease-1>", lambda e: self.open_person() if self.t.identify_region(e.x, e.y) == "cell" else None)
+            self.t.bind("<Return>", lambda e: self.open_person())
             self.all = []; self.loaded = False
 
         def load(self):
             self.loaded = True
-            days = self.per.get(self.per_v.get(), 90)
+            days = self.per.get(self.per_v.get(), 30)
             since = (dt.datetime.now() - dt.timedelta(days=days)).strftime("%Y-%m-%d")
             self.config(cursor="watch"); self.update()
             try:
@@ -478,9 +483,14 @@ def make(L, ortak, app):
                         continue
                     out.append([nm, ortak.smtp_of(snd), n, star or 0, last, "", acts.get(snd, 0), snd])
                 # benim o kisiye son mailim (isimle, Kime alaninda)
-                for o in out[:300]:
-                    r = self.db.execute("select max(received) from mails where ben=1 and to_ like ?", (f"%{o[0]}%",)).fetchone()
-                    o[5] = r[0] or ""
+                mine = {}                                # tek geciste: kisi basina ayri sorgu cok yavasti
+                for rec, to in self.db.execute("select received, to_ from mails where ben=1"):
+                    for p in (to or "").split(";"):
+                        p = person_key(p)
+                        if p and (rec or "") > mine.get(p, ""):
+                            mine[p] = rec
+                for o in out:
+                    o[5] = mine.get(person_key(o[0]), "")
                 self.all = out
             finally:
                 self.config(cursor="")

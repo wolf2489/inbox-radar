@@ -251,8 +251,10 @@ class App:
         self.txt.tag_configure("head", font=("Segoe UI", 10, "bold"))
         self.txt.tag_configure("headv", foreground="#444")
         self.txt.tag_configure("more", foreground="#0563C1", underline=True)
-        for key in ("to", "cc"):
-            self.txt.tag_bind("more_" + key, "<Button-1>", lambda e, key=key: (self.open_lists.add(key), self.show()))
+        self.txt.tag_configure("rule", foreground="#BBB")
+        self.txt.tag_configure("sub", font=("Segoe UI", 10, "bold"), foreground="#1F4E79", spacing1=2, spacing3=2)
+        self.txt.tag_bind("sub", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
+        self.txt.tag_bind("sub", "<Leave>", lambda e: self.txt.config(cursor=""))
         self.txt.tag_bind("ailink", "<Button-1>", lambda e: self.open_ai_hist(self.shown_k))
         self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
@@ -1335,7 +1337,11 @@ class App:
             return
         self.load_note(r[9]); self.shown_k = r[9]
         if getattr(self, "shown_iid", None) != iid:
-            self.shown_iid, self.open_lists = iid, set()     # yeni mail: listeler yine katli
+            self.shown_iid, self.open_lists, self.closed = iid, set(), set()     # yeni mail: listeler yine katli
+        query = " ".join((self.q.get(), self.f_from.get(), self.f_subj.get(), self.f_to.get()))
+        if getattr(self, "shown_query", None) != query:
+            self.shown_query, self.closed = query, set()     # yeni arama: katli yerde sonuc saklanmasin
+        rx = highlight_regex(query)
         self.txt.delete("1.0", "end")
         def line(label, value, bold=False):
             self.txt.insert("end", label + ": ", "head")
@@ -1343,11 +1349,12 @@ class App:
         def people(label, value, key):
             """Uzun Kime/CC listesi: ilk 5 kisi + tiklanabilir '+N kisi daha'."""
             parts = [p.strip() for p in (value or "").split(";") if p.strip()]
-            if len(parts) <= 6 or key in self.open_lists or self.f_to.get().strip():
+            if len(parts) <= 6 or key in self.open_lists or self.f_to.get().strip() or (rx and rx.search("; ".join(parts[5:]))):
                 line(label, "; ".join(parts)); return
             self.txt.insert("end", label + ": ", "head")
             self.txt.insert("end", "; ".join(parts[:5]) + "  ", "headv")
             self.txt.insert("end", L(f"+{len(parts) - 5} kişi daha ▸", f"+{len(parts) - 5} more ▸"), ("more", "more_" + key))
+            self.txt.tag_bind("more_" + key, "<Button-1>", lambda e: self.reshow(self.open_lists.add, key))
             self.txt.insert("end", "\n")
         line(L("Konu", "Subject"), r[4], bold=True)
         line(L("Kimden", "From"), r[1], bold=True)
@@ -1364,8 +1371,24 @@ class App:
             self.txt.insert("end", "🤖 ", "head")
             self.txt.insert("end", L(f"AI'a gönderildi ({n_ai[0]}), {n_ai[1] or 0} cevap var ▸", f"Sent to AI ({n_ai[0]}), {n_ai[1] or 0} answer(s) ▸"), ("more", "ailink"))
             self.txt.insert("end", "\n")
-        self.txt.insert("end", "─" * 90 + "\n" + (r[8] or ""))
-        rx = highlight_regex(" ".join((self.q.get(), self.f_from.get(), self.f_subj.get(), self.f_to.get())))
+        self.txt.insert("end", "─" * 90 + "\n")
+        for n, (head, text) in enumerate(ortak.split_thread(r[8])):
+            if head is None:
+                self.txt.insert("end", text + "\n"); continue
+            val = {k: re.sub(r"\s*<mailto:[^>]*>\s*", "", v) for k, _, v in head}
+            shut = n in self.closed
+            self.txt.insert("end", "─" * 90 + "\n", "rule")
+            self.txt.insert("end", f"{'▸' if shut else '▾'} {val['from']}  ·  {val['date']}\n", ("sub", f"sub_{n}"))
+            self.txt.tag_bind(f"sub_{n}", "<Button-1>",
+                              lambda e, n=n: self.reshow(self.closed.symmetric_difference_update, {n}))
+            if shut:
+                continue
+            for k, lab, v in head:
+                if k in ("to", "cc"):
+                    people(lab, val[k], f"{k}{n}")
+                elif k not in ("from", "date"):
+                    line(lab, v)
+            self.txt.insert("end", text + "\n")
         if rx:
             text = self.txt.get("1.0", "end")
             first = None
@@ -1375,6 +1398,11 @@ class App:
                 first = first or a
             if first:
                 self.txt.see(first)
+
+    def reshow(self, change, arg):
+        """Katla/ac tiklamasi: maili yeniden yazar, kaydirma yeri degismez."""
+        top = self.txt.index("@0,0")
+        change(arg); self.show(); self.txt.yview(top)
 
     def open_in_outlook(self):
         sel = self.tree.selection()

@@ -11,8 +11,9 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
   - **⏳ No reply yet**: your questions with no answer for 2+ days
   - **⚑ Actions**: mails you flagged, with due date and note
   - **📅 Upcoming**: upcoming meetings; select one to see related mails (meeting prep)
-  - **📝 Mails with notes**, **🤖 AI history**, **🏷 Tags**, **💾 Saved searches**, **👤 People**
+  - **📝 Mails with notes**, **🤖 AI history**, **🏷 Tags**, **💾 Saved searches**, **👤 People** (click a person to see all mails with them)
   - **↺ Removed by me**: what you removed from lists, to restore it
+- **Quoted mails** in a thread are separated, with sender and date on top. Click to fold; long To/CC lists are shortened. Display only.
 - Write a **note** on any mail. "Draft reply" opens it as an Outlook reply window; it **never sends**, you press Send.
 - **📊 Export to Excel**: the listed mails with notes and tags.
 - **Send to AI**: cleans the selected mails (signatures, disclaimers, repeats) and copies them to the clipboard, with templates for summary, action list or reply draft.
