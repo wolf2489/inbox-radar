@@ -10,7 +10,7 @@
 #         Filtre kutulari (Kimden, Kime/CC, Konu) da ayni kurallarla calisir.
 #         Posta kutulari: coklu secim; Goster = aramada listelensin, Takip et = dinleyici okusun
 #         ★ = bana ozel (Kime'de ben, az kisi, kurum/sistem degil)  @ = mailde adim geciyor  ⚑ = aksiyon listesinde
-#         Sol agac: Tum mailler, Bana ozel, Cevap bekleyen/gelmeyen, Aksiyonlar, Yaklasanlar, Notlu, Etiketler,
+#         Sol agac: Tum mailler, Bana ozel, Cevap bekleyen/gelmeyen, Aksiyonlar, Notlu, Etiketler,
 #         Kayitli aramalar, Kisiler, Posta kutulari. Paneller: "Inbox Radar - Ajanda.py"
 #         Not: her maile not; "mail hazirla" Outlook'ta yanit penceresi acar, GONDERMEZ (Gonder'e kullanici basar).
 #         Arayuz dili: Turkce / English (sag ustten secilir, ayar dosyasinda saklanir)
@@ -264,20 +264,33 @@ class App:
         self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
 
-        self.ActionsPanel, self.CalendarPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel = ajanda.make(L, ortak, self)
+        self.ActionsPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel = ajanda.make(L, ortak, self)
         self.ai_watch = None
+        self.iid_key = {}
+        self.hidden_stores = set(self.json_meta("stores_hide"))
+        self.nav_silent = "all"; self.nav.selection_set("all")
+        self.count.config(text=L("Yükleniyor…", "Loading…"))
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.steps = [self.first_list, self.load_stores, self.refresh_nav, self.refresh_status, self.start_onem, self.clean_temp]
+        root.after(30, self.next_step)       # once pencere cizilsin, gerisi sirayla arkadan
+
+    def next_step(self):
+        """Acilis isleri tek tek yapilir; aralarda pencere tiklamalara cevap verir."""
+        if self.steps:
+            self.root.update_idletasks()
+            self.steps.pop(0)()
+            self.root.update_idletasks()
+            self.root.after(15, self.next_step)
+
+    def first_list(self):
+        if not self.tree.get_children():     # bu arada arama yapildiysa tekrar etme
+            self.search()
+
+    def clean_temp(self):
         try:
             ai.clean_old_att_dirs()          # AI icin alinan ek kopyalari: 1 saatten eskiler silinir
         except Exception:
             pass
-        self.iid_key = {}
-        self.load_stores()
-        self.select_nav("all")
-        self.search()
-        self.refresh_status()
-        self.refresh_nav()
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.start_onem()
 
     # ---------------------------------------------------------- veri
     def meta(self, k, default=""):
@@ -400,7 +413,7 @@ class App:
                           ("bekleyen", L("↩  Cevap bekleyen", "↩  Awaiting my reply")),
                           ("gelmeyen", L("⏳  Cevap gelmeyen", "⏳  No reply yet")),
                           ("cikarilan", L("↺  Çıkardıklarım", "↺  Removed by me")),
-                          ("actions", L("⚑  Aksiyonlar", "⚑  Actions")), ("calendar", L("📅  Yaklaşanlar", "📅  Upcoming")),
+                          ("actions", L("⚑  Aksiyonlar", "⚑  Actions")),
                           ("notlu", L("📝  Notlu mailler", "📝  Mails with notes")), ("aihist", L("🤖  AI geçmişi", "🤖  AI history")),
                           ("tags", L("🏷  Etiketler", "🏷  Tags")),
                           ("saved", L("💾  Kayıtlı aramalar", "💾  Saved searches")), ("people", L("👤  Kişiler", "👤  People")),
@@ -441,7 +454,8 @@ class App:
             return ["m.k in (select k from notes where text <> '')"], []
         if v == "cikarilan":
             return ["(m.k in (select k from dismissed) or m.k in (select k from onem_off) "
-                    "or gkey(m.sender) in (select addr from sender_off))"], []
+                    "or m.sender in (select sender from (select distinct sender from mails limit -1) "      # limit: once tekille
+                    "where gkey(sender) in (select addr from sender_off)))"], []
         if v.startswith("tag:"):
             return ["m.k in (select k from tags where tag = ?)"], [v[4:]]
         return [], []
@@ -498,7 +512,7 @@ class App:
         if key == "stores":
             self.store_dialog(); self.select_nav(self.last_nav); return
         self.last_nav = key
-        if key in ("actions", "calendar", "people", "aihist", "groups"):
+        if key in ("actions", "people", "aihist", "groups"):
             self.show_panel(key); return
         if key.startswith("saved:"):
             self.show_panel("mail"); self.apply_saved(key[6:]); return
@@ -512,7 +526,7 @@ class App:
         if name != "mail":
             self.save_note()
         if name not in self.panels:
-            cls = {"actions": self.ActionsPanel, "calendar": self.CalendarPanel, "people": self.PeoplePanel, "aihist": self.AIPanel,
+            cls = {"actions": self.ActionsPanel, "people": self.PeoplePanel, "aihist": self.AIPanel,
                    "groups": self.GroupsPanel}[name]
             self.panels[name] = cls(self.right)
         for k, p in self.panels.items():
@@ -522,7 +536,7 @@ class App:
         p = self.panels[name]
         if name in ("actions", "aihist"):
             p.load()
-        elif name in ("calendar", "people", "groups") and not p.loaded:
+        elif name in ("people", "groups") and not p.loaded:
             self.root.after(50, p.load)
 
     def nav_menu(self, ev):
@@ -887,23 +901,6 @@ class App:
         self.to_mail_view(); self.clear_inputs()
         self.x = {}; self.f_only_sender(sender)
 
-    def show_meeting(self, subj, names):
-        """Toplanti hazirligi: ayni konudaki ve katilimcilardan gelen son 30 gunun mailleri."""
-        self.to_mail_view(); self.clear_inputs()
-        kok = ortak.konu_kok(subj)
-        conds, a = ["m.kok = ?"], [kok]
-        words = [w for w in re.findall(r"[\wçğıöşüÇĞİÖŞÜ-]{4,}", kok) if w not in ("meeting", "toplantı", "weekly", "daily")][:4]
-        if len(words) >= 2:
-            conds.append("(" + " and ".join("m.kok like ?" for _ in words) + ")"); a += [f"%{w}%" for w in words]
-        me = [n.lower() for n in ortak.me_identity(self.db)[0]]
-        for n in [n.strip().strip("'") for n in names if n.strip().lower() not in me and len(n.strip()) > 3][:15]:
-            conds.append("m.sender like ?"); a.append(f"%{n}%")
-        w = "(" + " or ".join(conds) + ") and m.received >= ?"
-        a.append(self.since(30))
-        self.x = {"meeting": (w, a, subj)}
-        self.sort_col, self.sort_desc = "tarih", True; self.update_headings()
-        self.update_xbar(); self.search()
-
     # ---------------------------------------------------------- excel
     def export_list(self):
         q = getattr(self, "last_query", None)
@@ -991,8 +988,6 @@ class App:
             parts.append(L("Yazışma: ", "Thread: ") + self.x['thread_label'])
         if "person" in self.x:
             parts.append(L("Kişiyle tüm yazışmalar: ", "All mails with: ") + self.x['person'][0])
-        if "meeting" in self.x:
-            parts.append(L("Toplantı hazırlığı: ", "Meeting prep: ") + self.x["meeting"][2][:70])
         if parts:
             self.xlabel.config(text="▸ " + "   ·   ".join(parts))
             self.xbar.pack(fill="x", after=self.xbar_anchor)
@@ -1015,8 +1010,6 @@ class App:
             if name:
                 conds += ["m.to_ like ?", "m.cc like ?"]; a += [f"%{name}%", f"%{name}%"]
             where.append("(" + " or ".join(conds) + ")"); args += a
-        if "meeting" in self.x:
-            where.append(self.x["meeting"][0]); args += self.x["meeting"][1]
         return where, args
 
     # ---------------------------------------------------------- sag tik

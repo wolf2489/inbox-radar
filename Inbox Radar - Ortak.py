@@ -175,18 +175,68 @@ FYI = re.compile(r"bilgilerinize|bilginize|bilgi için|bilgi icin|bilgi amaçlı
                  r"please be informed|please note|kindly note|zur (info|kenntnis)|para su (información|conocimiento)|"
                  r"para (vuestro|su) conocimiento|no action (is )?required|aksiyon gerekmiyor", re.I)
 REQUEST = re.compile(r"lütfen|lutfen|rica (ederim|ediyorum|ederiz)|\w+(m[ıiuü]s[ıiuü]n[ıiuü]z|m[ıiuü]s[ıiuü]n)\b|"
-                     r"\b(could|can|would|will) you\b|please|kindly|let (me|us) know|advise|confirm|teyit|onay(lar)?\s*m[ıi]s[ıi]n|"
+                     r"\b(could|can|would|will) you\b|please|kindly|let (me|us) know|advise|confirm|teyit|onay[ıi]n[ıi]z|onay(lar)?\s*m[ıi]s[ıi]n|"
                      r"dönüş|donus|geri bildirim|feedback|bitte|können sie|koennen sie|por favor|podr[ií]a|asap|acil|urgent|"
                      r"bekliyorum|bekliyoruz|beklemekteyiz|waiting for|need your|awaiting|your (input|approval|comments)", re.I)
 NOT_REQUEST = re.compile(r"please (find|see) (attached|enclosed|below)|ekte(ki)?\s|attached please find", re.I)
 
+# her maile otomatik eklenen yazilar (guvenlik uyarisi, gizlilik notu, "yazdirmayin"): icindeki "lutfen/please" istek degildir
+_B_DO = ("click", "open", "tıkla", "açma", "klick", "öffne", "clic", "abrir", "abra")
+_B_WHAT = ("link", "attach", "eklenti", "ekleri", "enlace", "anhang", "anhänge", "adjunt")
+_B_WHO = ("sender", "source", "safe", "trust", "kaynak", "gönderen", "güven", "absender", "sicher", "remitente", "segur")
+_B_PRINT = ("print", "yazdır", "imprim", "druck")
+_B_GREEN = ("environment", "necessary", "çevre", "ambiente", "umwelt")
+_B_SECRET = ("confidential", "gizli", "vertraulich", "confidencial", "in error", "por error", "yanlışlıkla", "irrtümlich", "disclaimer")
+
+_B_OUT = ("outside the organi", "outside of the organi", "outside your organi", "dış bir kaynak", "external email", "external sender", "externe e-mail")
+
+def is_boiler(line):
+    if len(line) < 40:
+        return False
+    l = line.lower()
+    has = lambda words: any(w in l for w in words)
+    return (len(l) < 200 and has(_B_OUT)) or (has(_B_WHAT) and has(_B_WHO) and has(_B_DO)) or (has(_B_PRINT) and has(_B_GREEN)) or (len(l) >= 100 and has(_B_SECRET))
+
+
+def strip_boiler(text):
+    return "\n".join(l for l in (text or "").splitlines() if not is_boiler(l))
+
+
+def own_text(body):
+    """Mailin kendi metni: alttaki eski mailler ve otomatik uyari/gizlilik yazilari haric."""
+    return strip_boiler(split_thread(body or "")[0][1]).strip()
+
+
+GREET = re.compile(r"^\W*(hi|hello|hey|dear|good (morning|afternoon|day)|merhaba(lar)?|selam(lar)?|sayin|sevgili|günaydin|iyi (günler|akşamlar)|"
+                   r"hallo|liebe[rs]?|sehr geehrte[rs]?|guten (tag|morgen)|moin|hola|buenos d[ií]as|buenas( tardes)?|estimad[oa]s?)\b")
+
+def addresses_me(own, first):
+    """Mail bana mi sesleniyor? 'Hello Ali', 'Ali Bey,', '@Ali ... rica ederim' -> evet; adimin sadece gecmesi -> hayir."""
+    if not first:
+        return False
+    nm = "(" + "|".join(re.escape(norm(f)) for f in first) + r")\b"
+    lines = [re.sub(r"\s*<(mailto:|https?:)[^>]*>", "", l).strip() for l in (own or "").splitlines()]
+    lines = [l for l in lines if l]
+    for i, l in enumerate(lines):
+        n = norm(l)
+        if i < 5 and GREET.search(n) and re.search(r"\b" + nm, n[:120]):
+            return True
+        if i < 3 and len(n) <= 60 and re.search(r"\b" + nm + r"[^,:]{0,25}[,:]?\W*$", n) and re.search(r"[,:;!]$|\b(merhaba|merhabalar|selam|selamlar|günaydin)\b", n):
+            return True
+        if re.match(r"\W*" + nm + r"(\s+(bey|hanim|abi|hocam))?(\s+(merhaba|merhabalar|selam|selamlar))?\s*[,:]\s*\S", n):
+            return True
+        if re.search("@'?" + nm, n) and asks(l):
+            return True
+    return False
+
+
 def asks(text):
     """1: cevap/aksiyon istiyor gibi, 0: bilgi amacli."""
-    t = text or ""
+    t = strip_boiler(text)
     m = _QUOTE.search(t)
     if m:
         t = t[:m.start()]
-    t = re.sub(r"https?://\\S+", "", t)
+    t = re.sub(r"https?://\S+", "", t)
     if "?" in t:
         return 1
     if FYI.search(t):
@@ -194,37 +244,44 @@ def asks(text):
     return 1 if REQUEST.search(NOT_REQUEST.sub("", t)) else 0
 
 
-ONEM_RULES = "7"      # kurallar degisince artir: hepsi yeniden hesaplanir
+ONEM_RULES = "8"      # kurallar degisince artir: hepsi yeniden hesaplanir
 
-def fill_onem(db, batch=2000, stop=None):
-    """Hesaplanmamis (null) maillerin onem isaretini doldurur. Kimlik/kural degistiyse hepsini sifirlar."""
-    import json
+def fill_onem(db, batch=500, stop=None):
+    """Hesaplanmamis (null) maillerin onem isaretini doldurur. Kimlik/kural degistiyse butun maillere yeniden bakar,
+    ama sadece sonucu degisenleri yazar (mail metinleri ayni satirda: hepsini yazmak 1,5 GB demek). Donus: yazilan sayisi."""
+    import json, time
     me = me_identity(db)
     ver = ONEM_RULES + "|" + json.dumps(me, ensure_ascii=False)
     r = db.execute("select v from meta where k='onem_v'").fetchone()
-    if not r or r[0] != ver:
-        db.execute("update mails set onem = null")
-        db.execute("insert or replace into meta values ('onem_v', ?)", (ver,)); db.commit()
+    full = not r or r[0] != ver
     f = make_onem(*me)
     mine = [norm(x) for x in me[0] + me[1] if x]
     def is_me(sender):
         s = norm(sender)
         return 1 if mine and any(m in s for m in mine) else 0
-    off_k = {r[0] for r in db.execute("select k from onem_off")}          # kullanicinin "bana ozel degil" dedikleri
-    off_s = {r[0] for r in db.execute("select addr from sender_off")}
-    def onem(r):
-        if r[6] in off_k or (off_s and sender_key(r[3]) in off_s):
-            return ""
-        return f(r[1], r[2], r[3], r[4][:1500])
-    n = 0
+    def values(r, off_k, off_s):
+        own = own_text(r[4])
+        on = "" if r[6] in off_k or (off_s and sender_key(r[3]) in off_s) else f(r[1], r[2], r[3], own[:1500])
+        ask = 0 if AUTO_SUBJECT.search(r[5] or "") else asks(own)
+        if ask and on == "@" and not addresses_me(own, me[2]):
+            ask = 2                     # istek var ama bana degil: adim sadece geciyor
+        return on, konu_kok(r[5]), is_me(r[3]), ask, r[0]
+    n = last = 0
     while not (stop and stop()):
-        rows = db.execute("select id, to_, cc, sender, substr(body, 1, 3000), subject, k from mails where onem is null limit ?",
-                          (batch,)).fetchall()
+        rows = db.execute("select id, to_, cc, sender, substr(body, 1, 3000), subject, k, onem, kok, ben, ask from mails where "
+                          + ("id > ?" if full else "onem is null and id > ?") + " order by id limit ?", (last, batch)).fetchall()
         if not rows:
+            if full:
+                db.execute("insert or replace into meta values ('onem_v', ?)", (ver,)); db.commit()
             break
-        db.executemany("update mails set onem=?, kok=?, ben=?, ask=? where id=?",
-                       [(onem(r), konu_kok(r[5]), is_me(r[3]), 0 if AUTO_SUBJECT.search(r[5] or "") else asks(r[4]), r[0]) for r in rows])
-        db.commit(); n += len(rows)
+        last = rows[-1][0]
+        off_k = {r[0] for r in db.execute("select k from onem_off")}      # kullanicinin "bana ozel degil" dedikleri
+        off_s = {r[0] for r in db.execute("select addr from sender_off")}
+        new = [v for v, r in ((values(r, off_k, off_s), r) for r in rows) if v[:4] != tuple(r[7:11])]
+        if new:
+            db.executemany("update mails set onem=?, kok=?, ben=?, ask=? where id=?", new); db.commit()
+        n += len(new)
+        time.sleep(0.005)                   # pencere bu sirada tiklamalara cevap verebilsin
     return n
 
 
@@ -324,6 +381,8 @@ def ensure_columns(db):
             db.execute(f"alter table mails add column {col} {decl}")
     db.execute("create index if not exists ix_mails_kok on mails(kok, received)")
     db.execute("create index if not exists ix_mails_unread on mails(received) where unread = 1")
+    db.execute("create index if not exists ix_mails_sender on mails(sender, store)")          # gonderen/posta kutusu sayimlari
+    db.execute("create index if not exists ix_mails_yeni on mails(id) where onem is null")    # isareti hesaplanacaklar
 
 
 def _fts_row(m):
