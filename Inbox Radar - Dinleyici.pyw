@@ -21,6 +21,7 @@ import os, sys, re, time, json, hashlib, datetime, logging, traceback, importlib
 import pythoncom
 import win32com.client
 import win32event, win32api, winerror
+import win32timezone      # Outlook tarihleri icin sart (pywin32 gizlice yukler; exe'de eksik kalmasin)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("ortak", os.path.join(BASE, "Inbox Radar - Ortak.py"))
@@ -123,6 +124,10 @@ def recipients_smtp(it):
         (to if t == 1 else cc if t == 2 else []).append(a)
     return "; ".join(to), "; ".join(cc)
 
+def mail_when(it):
+    return fmt_dt(safe(lambda: it.ReceivedTime, None) or safe(lambda: it.SentOn, None)
+                  or safe(lambda: it.CreationTime, None))
+
 def write_mail(it, store_name, store_id, state):
     """Maili sadece okuyup veritabanina ekler. Outlook nesnesinde hicbir sey degistirmez."""
     if safe(lambda: it.Class, 0) not in MAIL_CLASSES:
@@ -134,8 +139,7 @@ def write_mail(it, store_name, store_id, state):
     if state.has(k):
         return False
 
-    when = fmt_dt(safe(lambda: it.ReceivedTime, None) or safe(lambda: it.SentOn, None)
-                  or safe(lambda: it.CreationTime, None)) or datetime.datetime(1900, 1, 1)
+    when = mail_when(it) or datetime.datetime(1900, 1, 1)
     subject = safe(lambda: it.Subject)
     folder = safe(lambda: it.Parent.FolderPath)
     atts = []
@@ -369,6 +373,41 @@ class Runner:
         log.info("alici adresleri tamam: %d mail", n)
         return n
 
+    def fix_dates(self):
+        """1.0.4 ve oncesi exe'nin 1900 diye yazdigi tarihleri Outlook'tan yeniden okuyup duzeltir (sadece okur).
+        Mailleri tek tek acmak cok yavas; klasorun tablosu (EntryID + tarih) toplu okunur."""
+        if self.state.get("dates_fixed"):
+            return 0
+        db, n = self.state.db, 0
+        todo = {(s, e): i for i, e, s in db.execute("select id, entry_id, store_id from mails where received < '1901'")}
+        if not todo:
+            self.state.set("dates_fixed", "0"); return 0
+        total = len(todo)
+        self.status(f"tarihler duzeltiliyor: 0/{total}")
+        for _, sid, root in stores(self.ns, self.skip):
+            if not any(s == sid for s, _ in todo):
+                continue
+            for f in mail_folders(root):
+                try:
+                    t = f.GetTable(); t.Columns.RemoveAll()
+                    for c in ("EntryID", "ReceivedTime", "CreationTime"):
+                        t.Columns.Add(c)
+                    while not t.EndOfTable:
+                        for eid, rec, cre in t.GetArray(500):
+                            when = fmt_dt(rec) or fmt_dt(cre)
+                            mid = todo.pop((sid, eid), None) if when else None
+                            if mid:
+                                db.execute("update mails set received=? where id=?", (f"{when:%Y-%m-%d %H:%M}", mid)); n += 1
+                        pythoncom.PumpWaitingMessages()
+                except Exception as e:
+                    log.warning("tarih duzeltme, klasor atlandi: %s", str(e)[:100])
+                db.commit()
+                self.status(f"tarihler duzeltiliyor: {n}/{total}")
+                self.alive()
+        self.state.set("dates_fixed", str(n))          # bir kez yeter; bulunamayanlar Outlook'ta tasinmis/silinmis
+        log.info("tarih duzeltme: %d/%d mail", n, total)
+        return n
+
     def run(self):
         self.connect()
         log.info("Outlook'a baglandi, takip edilen: %s%s", ", ".join(self.store_map.values()),
@@ -378,8 +417,9 @@ class Runner:
         if self.test_limit:
             log.info("test bitti: %d mail yazildi", self.catch_up()); return
         if self.once:
-            self.catch_up(); return
+            self.fix_dates(); self.catch_up(); return
         self.hook_folders()
+        self.fix_dates()
         self.catch_up()
 
         next_sweep = time.time() + SWEEP_SECONDS

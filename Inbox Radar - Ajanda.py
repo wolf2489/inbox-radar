@@ -440,8 +440,8 @@ def make(L, ortak, app):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
             ttk.Label(self, text=L("👤 Kişiler", "👤 People"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
-            ttk.Label(self, text=L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Kişiye tıkla → onunla tüm yazışmalar.",
-                                   "People who mail me (system addresses excluded). Click a person → all mails with them."),
+            ttk.Label(self, text=L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Çift tık → o kişiden gelen mailler.",
+                                   "People who mail me (system addresses excluded). Double-click → mails from that person."),
                       foreground="#666").pack(anchor="w", pady=(0, 6))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
@@ -462,7 +462,7 @@ def make(L, ortak, app):
                      "mine": L("Benim son mailim", "My last mail"), "acts": L("Açık aksiyon", "Open actions")}
             self.t = tree(tf, cols, heads, {"name": 220, "addr": 260, "n": 70, "star": 90, "last": 130, "mine": 130, "acts": 90})
             self.t.configure(selectmode="browse")
-            self.t.bind("<ButtonRelease-1>", lambda e: self.open_person() if self.t.identify_region(e.x, e.y) == "cell" else None)
+            self.t.bind("<Double-1>", lambda e: self.open_person() if self.t.identify_region(e.x, e.y) == "cell" else None)
             self.t.bind("<Return>", lambda e: self.open_person())
             self.all = []; self.loaded = False
 

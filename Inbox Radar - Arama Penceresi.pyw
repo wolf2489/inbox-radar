@@ -870,7 +870,7 @@ class App:
 
     def show_person(self, sender):
         self.to_mail_view(); self.clear_inputs()
-        self.x = {}; self.f_person(sender)
+        self.x = {}; self.f_only_sender(sender)
 
     def show_meeting(self, subj, names):
         """Toplanti hazirligi: ayni konudaki ve katilimcilardan gelen son 30 gunun mailleri."""
@@ -1477,10 +1477,11 @@ class App:
         st = self.meta("status", "")
         lu = self.meta("last_update", "")
         n = self.db.execute("select count(*) from mails").fetchone()[0]
-        if not once and getattr(self, "last_n", None) not in (None, n):
+        seen = (n, self.meta("dates_fixed", ""))   # tarihler duzeltildiyse de liste tazelensin
+        if not once and getattr(self, "last_n", None) not in (None, seen):
             self.load_stores(); self.search()   # yeni mail geldi: listeyi tazele
             self.start_onem(); self.refresh_nav()
-        self.last_n = n
+        self.last_n = seen
         self.status.config(text=f"{st}   |   " + L("toplam", "total") + f" {n:,} mail".replace(",", ".") +
                            ((L("   |   son güncelleme ", "   |   last update ") + lu) if lu else ""))
         if not once:
