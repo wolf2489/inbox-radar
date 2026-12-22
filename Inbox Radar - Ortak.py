@@ -50,7 +50,7 @@ create table if not exists ai_log (                 -- AI'a gonderdiklerim ve ge
 """
 # sonradan eklenen sutunlar (eski veritabanlarina ALTER ile eklenir)
 EXTRA_COLUMNS = {"to_smtp": "text default ''", "cc_smtp": "text default ''", "onem": "text",
-                 "kok": "text", "ben": "integer", "ask": "integer"}
+                 "kok": "text", "ben": "integer", "ask": "integer", "unread": "integer default 0"}
 # onem: ★ / @ / bos (null = hesaplanmadi) · kok: RE/FW'siz konu · ben: ben gonderdim · ask: soru/istek iceriyor   # onem: ★ / @ / bos (null = hesaplanmadi)
 
 # ---------------------------------------------------------------- "ben" ve onem isareti
@@ -299,6 +299,7 @@ def ensure_columns(db):
         if col not in have:
             db.execute(f"alter table mails add column {col} {decl}")
     db.execute("create index if not exists ix_mails_kok on mails(kok, received)")
+    db.execute("create index if not exists ix_mails_unread on mails(received) where unread = 1")
 
 
 def _fts_row(m):
@@ -332,10 +333,10 @@ def _clean(v):
 
 def insert_mail(db, m):
     m = {k: _clean(v) for k, v in m.items()}
-    m.setdefault("to_smtp", ""); m.setdefault("cc_smtp", "")
+    m.setdefault("to_smtp", ""); m.setdefault("cc_smtp", ""); m.setdefault("unread", 0)
     cur = db.execute(
-        "insert or ignore into mails (k, entry_id, store_id, store, folder, received, sender, to_, cc, to_smtp, cc_smtp, subject, attachments, body)"
-        " values (:k, :entry_id, :store_id, :store, :folder, :received, :sender, :to_, :cc, :to_smtp, :cc_smtp, :subject, :attachments, :body)", m)
+        "insert or ignore into mails (k, entry_id, store_id, store, folder, received, sender, to_, cc, to_smtp, cc_smtp, subject, attachments, body, unread)"
+        " values (:k, :entry_id, :store_id, :store, :folder, :received, :sender, :to_, :cc, :to_smtp, :cc_smtp, :subject, :attachments, :body, :unread)", m)
     if cur.rowcount:
         db.execute(
             "insert into mails_fts (rowid, subject, sender, recipients, attachments, body) values (?,?,?,?,?,?)",

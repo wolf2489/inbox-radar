@@ -6,6 +6,8 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
 ## What it does
 - Searches all your Outlook mails (inbox, sent, archives) **in seconds**, even by part of a word.
 - Ready-made lists on the left:
+  - **✉ Unread**: unread in Outlook. Shown in bold; follows Outlook when you read a mail there (one way, Outlook is never changed)
+  - **🗂 Groups**: mails grouped by person, address, company, subject, month or folder, in two levels (e.g. person → month). Double-click a mail to go to it
   - **★ Personal**: you are in To, few recipients, not a bulk/system mail (@ = your name is mentioned)
   - **↩ Awaiting my reply**: personal mails with a question/request you have not answered
   - **⏳ No reply yet**: your questions with no answer for 2+ days
@@ -14,6 +16,7 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
   - **📝 Mails with notes**, **🤖 AI history**, **🏷 Tags**, **💾 Saved searches**, **👤 People** (double-click a person to see the mails from them)
   - **↺ Removed by me**: what you removed from lists, to restore it
 - **Quoted mails** in a thread are separated, with sender and date on top. Click to fold; long To/CC lists are shortened. Display only.
+- Right-click → **All mails on this subject**: everything received and sent on that subject, in date order.
 - Write a **note** on any mail. "Draft reply" opens it as an Outlook reply window; it **never sends**, you press Send.
 - **📊 Export to Excel**: the listed mails with notes and tags.
 - **Send to AI**: cleans the selected mails (signatures, disclaimers, repeats) and copies them to the clipboard, with templates for summary, action list or reply draft.

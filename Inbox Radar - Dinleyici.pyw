@@ -30,6 +30,8 @@ os.makedirs(ortak.DATA, exist_ok=True)
 LOG_PATH = os.path.join(ortak.DATA, "Inbox Radar - Kayit.log")
 
 SWEEP_SECONDS = 600          # kacirilan mail kontrolu araligi
+UNREAD_SECONDS = 3           # klasorlerin okunmamis sayacina bakma araligi (sadece degisen klasor okunur)
+UNREAD_FULL_SECONDS = 120    # okunmamislarin tam kontrolu
 BACKFILL_PAUSE_EVERY = 25    # her N mailde bir olaylari isle ve Outlook'a nefes aldir
 BACKFILL_PAUSE_SEC = 0.05
 
@@ -124,6 +126,19 @@ def recipients_smtp(it):
         (to if t == 1 else cc if t == 2 else []).append(a)
     return "; ".join(to), "; ".join(cc)
 
+PR_LONGTERM_ID = "http://schemas.microsoft.com/mapi/proptag/0x66700102"
+
+def table_rows(folder, cols=(), flt=None):
+    """Klasor tablosunu toplu okur: (kalici EntryID, *cols). Cevrimici klasorlerde tablonun EntryID'si gecicidir
+    ve kayitlarla eslesmez; o yuzden kalici kimlik ayrica istenir."""
+    t = folder.GetTable(flt) if flt else folder.GetTable()
+    t.Columns.RemoveAll()
+    for c in ("EntryID", PR_LONGTERM_ID) + tuple(cols):
+        t.Columns.Add(c)
+    while not t.EndOfTable:
+        for r in t.GetArray(500):
+            yield (bytes(r[1]).hex().upper() if r[1] else r[0],) + tuple(r[2:])
+
 def mail_when(it):
     return fmt_dt(safe(lambda: it.ReceivedTime, None) or safe(lambda: it.SentOn, None)
                   or safe(lambda: it.CreationTime, None))
@@ -151,7 +166,7 @@ def write_mail(it, store_name, store_id, state):
     to_smtp, cc_smtp = recipients_smtp(it)
 
     return state.add({
-        "to_smtp": to_smtp or "-", "cc_smtp": cc_smtp,
+        "to_smtp": to_smtp or "-", "cc_smtp": cc_smtp, "unread": 1 if safe(lambda: it.UnRead, False) else 0,
         "k": k, "entry_id": eid, "store_id": store_id, "store": store_name,
         "folder": folder, "received": f"{when:%Y-%m-%d %H:%M}",
         "sender": sender_text(it), "to_": safe(lambda: it.To), "cc": safe(lambda: it.CC),
@@ -373,6 +388,49 @@ class Runner:
         log.info("alici adresleri tamam: %d mail", n)
         return n
 
+    # --- okunmamis durumu: Outlook -> Inbox Radar (tek yonlu, sadece okur)
+    def unread_keys(self, folder, sid):
+        return {key_for(sid, r[0]) for r in table_rows(folder, flt="[UnRead] = True")}
+
+    def set_unread(self, on, off):
+        db = self.state.db
+        n = sum(db.execute("update mails set unread=1 where k=? and coalesce(unread,0)=0", (k,)).rowcount for k in on)
+        n += sum(db.execute("update mails set unread=0 where k=? and unread=1", (k,)).rowcount for k in off)
+        if n:        # pencere bu sayaca bakip kalin yazilari tazeler
+            self.state.set("unread_rev", str(int(self.state.get("unread_rev", "0") or 0) + 1))
+        db.commit()
+        return n
+
+    def unread_full(self):
+        self.unread_f, now, failed = [], set(), set()
+        for _, sid, root in stores(self.ns, self.skip):
+            for f in mail_folders(root):
+                try:
+                    cnt = f.UnReadItemCount; ks = self.unread_keys(f, sid)
+                except Exception as e:
+                    failed.add(sid); log.warning("okunmamis bilgisi alinamadi: %s", str(e)[:100]); continue
+                self.unread_f.append([f, sid, cnt, ks]); now |= ks
+        have = {k for k, s in self.state.db.execute("select k, store_id from mails where unread=1")
+                if s in self.store_map and s not in failed}
+        self.next_unread_full = time.time() + UNREAD_FULL_SECONDS
+        return self.set_unread(now, have - now)
+
+    def unread_check(self):
+        """Sayaci degisen klasorleri yeniden okur; arada bir tam kontrol yapar."""
+        if time.time() >= getattr(self, "next_unread_full", 0):
+            return self.unread_full()
+        n = 0
+        for x in self.unread_f:
+            cnt = safe(lambda: x[0].UnReadItemCount, None)
+            if cnt is None or cnt == x[2]:
+                continue
+            try:
+                ks = self.unread_keys(x[0], x[1])
+            except Exception:
+                continue
+            n += self.set_unread(ks - x[3], x[3] - ks); x[2], x[3] = cnt, ks
+        return n
+
     def fix_dates(self):
         """1.0.4 ve oncesi exe'nin 1900 diye yazdigi tarihleri Outlook'tan yeniden okuyup duzeltir (sadece okur).
         Mailleri tek tek acmak cok yavas; klasorun tablosu (EntryID + tarih) toplu okunur."""
@@ -389,16 +447,12 @@ class Runner:
                 continue
             for f in mail_folders(root):
                 try:
-                    t = f.GetTable(); t.Columns.RemoveAll()
-                    for c in ("EntryID", "ReceivedTime", "CreationTime"):
-                        t.Columns.Add(c)
-                    while not t.EndOfTable:
-                        for eid, rec, cre in t.GetArray(500):
-                            when = fmt_dt(rec) or fmt_dt(cre)
-                            mid = todo.pop((sid, eid), None) if when else None
-                            if mid:
-                                db.execute("update mails set received=? where id=?", (f"{when:%Y-%m-%d %H:%M}", mid)); n += 1
-                        pythoncom.PumpWaitingMessages()
+                    for eid, rec, cre in table_rows(f, ("ReceivedTime", "CreationTime")):
+                        when = fmt_dt(rec) or fmt_dt(cre)
+                        mid = todo.pop((sid, eid), None) if when else None
+                        if mid:
+                            db.execute("update mails set received=? where id=?", (f"{when:%Y-%m-%d %H:%M}", mid)); n += 1
+                    pythoncom.PumpWaitingMessages()
                 except Exception as e:
                     log.warning("tarih duzeltme, klasor atlandi: %s", str(e)[:100])
                 db.commit()
@@ -417,15 +471,19 @@ class Runner:
         if self.test_limit:
             log.info("test bitti: %d mail yazildi", self.catch_up()); return
         if self.once:
-            self.fix_dates(); self.catch_up(); return
+            self.fix_dates(); self.unread_full(); self.catch_up(); return
         self.hook_folders()
         self.fix_dates()
+        self.unread_full()
         self.catch_up()
 
         next_sweep = time.time() + SWEEP_SECONDS
         next_ping = time.time() + 30
+        next_unread = 0
         while True:
             self.drain()
+            if time.time() >= next_unread:
+                self.unread_check(); next_unread = time.time() + UNREAD_SECONDS
             if time.time() >= next_ping:
                 self.alive()   # Outlook kapandiysa hata -> main() bekler ve yeniden baglanir
                 if self.state.get("mode", "anlik") != "anlik":

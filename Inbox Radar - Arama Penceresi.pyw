@@ -213,7 +213,8 @@ class App:
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", selectmode="extended")
         self.titles = {"onem": "★", "tarih": L("Tarih", "Date"), "kimden": L("Kimden", "From"), "konu": L("Konu", "Subject"), "etiket": L("Etiket", "Tags"), "klasor": L("Klasör", "Folder")}
         self.sort_col, self.sort_desc = "tarih", True
-        self.tree.tag_configure("star", background="#FFF4CC", font=("Segoe UI", 10, "bold"))   # bana ozel
+        self.tree.tag_configure("star", background="#FFF4CC")                                # bana ozel
+        self.tree.tag_configure("unread", font=("Segoe UI", 10, "bold"))                     # Outlook'ta okunmamis
         self.tree.tag_configure("at", background="#E8F1FB")                                  # adim geciyor
         self.tree.tag_configure("act", foreground="#C55A11")                                 # aksiyon listesinde
         for c, w in (("onem", 60), ("tarih", 140), ("kimden", 190), ("konu", 470), ("etiket", 110), ("klasor", 200)):
@@ -259,7 +260,7 @@ class App:
         self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
 
-        self.ActionsPanel, self.CalendarPanel, self.PeoplePanel, self.AIPanel = ajanda.make(L, ortak, self)
+        self.ActionsPanel, self.CalendarPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel = ajanda.make(L, ortak, self)
         self.ai_watch = None
         try:
             ai.clean_old_att_dirs()          # AI icin alinan ek kopyalari: 1 saatten eskiler silinir
@@ -390,7 +391,8 @@ class App:
         self.nav = ttk.Treeview(parent, show="tree", selectmode="browse", style="Nav.Treeview")
         self.nav.column("#0", width=240)
         self.nav.pack(fill="both", expand=True)
-        self.nav_items = [("all", L("🔍  Tüm mailler", "🔍  All mails")), ("onem", L("★  Bana özel", "★  Personal")),
+        self.nav_items = [("all", L("🔍  Tüm mailler", "🔍  All mails")), ("unread", L("✉  Okunmamış", "✉  Unread")),
+                          ("onem", L("★  Bana özel", "★  Personal")), ("groups", L("🗂  Gruplar", "🗂  Groups")),
                           ("bekleyen", L("↩  Cevap bekleyen", "↩  Awaiting my reply")),
                           ("gelmeyen", L("⏳  Cevap gelmeyen", "⏳  No reply yet")),
                           ("cikarilan", L("↺  Çıkardıklarım", "↺  Removed by me")),
@@ -415,6 +417,8 @@ class App:
 
     def view_where(self, view=None):
         v = view or self.view
+        if v == "unread":
+            return ["m.unread = 1"], []
         if v == "onem":
             return ["m.onem <> ''"], []
         if v == "bekleyen":
@@ -449,7 +453,7 @@ class App:
         if not hasattr(self, "nav"):
             return
         labels = dict(self.nav_items)
-        cnt = {"bekleyen": self.count_view("bekleyen"), "gelmeyen": self.count_view("gelmeyen"),
+        cnt = {"unread": self.count_view("unread"), "bekleyen": self.count_view("bekleyen"), "gelmeyen": self.count_view("gelmeyen"),
                "notlu": self.count_view("notlu"), "cikarilan": self.count_view("cikarilan"),
                "actions": self.db.execute("select count(*) from actions where done=0").fetchone()[0],
                "aihist": self.db.execute("select count(*) from ai_log").fetchone()[0]}
@@ -490,7 +494,7 @@ class App:
         if key == "stores":
             self.store_dialog(); self.select_nav(self.last_nav); return
         self.last_nav = key
-        if key in ("actions", "calendar", "people", "aihist"):
+        if key in ("actions", "calendar", "people", "aihist", "groups"):
             self.show_panel(key); return
         if key.startswith("saved:"):
             self.show_panel("mail"); self.apply_saved(key[6:]); return
@@ -504,7 +508,8 @@ class App:
         if name != "mail":
             self.save_note()
         if name not in self.panels:
-            cls = {"actions": self.ActionsPanel, "calendar": self.CalendarPanel, "people": self.PeoplePanel, "aihist": self.AIPanel}[name]
+            cls = {"actions": self.ActionsPanel, "calendar": self.CalendarPanel, "people": self.PeoplePanel, "aihist": self.AIPanel,
+                   "groups": self.GroupsPanel}[name]
             self.panels[name] = cls(self.right)
         for k, p in self.panels.items():
             if k != name:
@@ -513,7 +518,7 @@ class App:
         p = self.panels[name]
         if name in ("actions", "aihist"):
             p.load()
-        elif name in ("calendar", "people") and not p.loaded:
+        elif name in ("calendar", "people", "groups") and not p.loaded:
             self.root.after(50, p.load)
 
     def nav_menu(self, ev):
@@ -540,12 +545,13 @@ class App:
     def decor_sets(self):
         tags = dict(self.db.execute("select k, group_concat(tag, ', ') from tags group by k").fetchall())
         noted = {r[0] for r in self.db.execute("select k from notes where text <> ''")}
-        return self.act_keys(), noted, tags
+        unread = {r[0] for r in self.db.execute("select k from mails where unread = 1")}
+        return self.act_keys(), noted, tags, unread
 
     def decor(self, k, onem, sets):
-        acts, noted, tags = sets
+        acts, noted, tags, unread = sets
         mark = onem + (" ⚑" if k in acts else "") + (" 📝" if k in noted else "")
-        row_tags = (["star"] if "★" in onem else ["at"] if "@" in onem else []) + (["act"] if k in acts else [])
+        row_tags = (["star"] if "★" in onem else ["at"] if "@" in onem else []) + (["act"] if k in acts else []) + (["unread"] if k in unread else [])
         return mark.strip(), row_tags, tags.get(k, "")
 
     def mark_rows(self):
@@ -868,6 +874,11 @@ class App:
         if self.tree.exists(iid):
             self.tree.selection_set(iid); self.tree.focus(iid); self.tree.see(iid)
 
+    def open_topic(self, subj):
+        """Gruplar ekraninda bu konudaki butun mailler (gelen + giden)."""
+        self.select_nav("groups"); self.last_nav = "groups"
+        self.show_panel("groups"); self.panels["groups"].set_topic(konu_kok(subj))
+
     def show_person(self, sender):
         self.to_mail_view(); self.clear_inputs()
         self.x = {}; self.f_only_sender(sender)
@@ -1031,6 +1042,7 @@ class App:
         m.add_command(label=L(f"{name} kişisini hariç tut", f"Exclude {name}"), command=lambda: self.f_not_sender(sender))
         m.add_command(label=L(f"{name} ile tüm yazışmalar (gelen + giden)", f"All mails with {name} (in + out)"), command=lambda: self.f_person(sender))
         m.add_separator()
+        m.add_command(label=L("🗂 Bu konudaki tüm yazışmalar…", "🗂 All mails on this subject…"), command=lambda: self.open_topic(subj))
         m.add_command(label=L("Sadece bu yazışma: ", "Only this thread: ") + (konu_kok(subj)[:60] or "-"), command=lambda: self.f_thread(subj))
         m.add_command(label=L(f"O günün mailleri ({day})", f"Mails of that day ({day})"), command=lambda: self.f_day(day))
         m.add_separator()
@@ -1482,6 +1494,14 @@ class App:
             self.load_stores(); self.search()   # yeni mail geldi: listeyi tazele
             self.start_onem(); self.refresh_nav()
         self.last_n = seen
+        rev = self.meta("unread_rev", "")
+        if not once and getattr(self, "last_rev", rev) != rev:      # Outlook'ta okundu/okunmadi degisti
+            if self.view == "unread" and self.panels["mail"].winfo_ismapped():
+                self.search()
+            else:
+                self.mark_rows()
+            self.refresh_nav()
+        self.last_rev = rev
         self.status.config(text=f"{st}   |   " + L("toplam", "total") + f" {n:,} mail".replace(",", ".") +
                            ((L("   |   son güncelleme ", "   |   last update ") + lu) if lu else ""))
         if not once:

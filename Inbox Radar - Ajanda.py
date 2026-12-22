@@ -725,4 +725,172 @@ def make(L, ortak, app):
                 self.db.execute("delete from ai_log where id=?", (r["id"],)); self.db.commit()
                 self.load(); app.refresh_nav()
 
-    return ActionsPanel, CalendarPanel, PeoplePanel, AIPanel
+    # ======================================================== GRUPLAR
+    class GroupsPanel(ttk.Frame):
+        """Mailleri kisi / adres / firma / konu / ay / klasore gore ic ice gruplar. Sadece gosterir."""
+        MAX_ROWS = 1000                      # bir grubun icinde gosterilen en fazla mail
+
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            ttk.Label(self, text=L("🗂 Gruplar", "🗂 Groups"), font=("Segoe UI", 14, "bold")).pack(anchor="w")
+            ttk.Label(self, text=L("Grubu açmak için ▸ işaretine bas. Maile çift tık → o maile gider.",
+                                   "Press ▸ to open a group. Double-click a mail → go to that mail."),
+                      foreground="#666").pack(anchor="w", pady=(0, 6))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            self.keys = {L("Kişi", "Person"): "person", L("Mail adresi", "Mail address"): "addr", L("Firma (alan adı)", "Company (domain)"): "domain",
+                         L("Konu", "Subject"): "topic", L("Ay", "Month"): "month", L("Klasör", "Folder"): "folder"}
+            none = L("(yok)", "(none)"); self.keys2 = {**self.keys, none: None}
+            self.per = {L("Son 30 gün", "Last 30 days"): 30, L("Son 90 gün", "Last 90 days"): 90,
+                        L("Son 1 yıl", "Last year"): 365, L("Tümü", "All"): 36500}
+            self.g1 = tk.StringVar(value=L("Kişi", "Person")); self.g2 = tk.StringVar(value=L("Ay", "Month"))
+            self.per_v = tk.StringVar(value=L("Son 90 gün", "Last 90 days"))
+            for text, var, vals, w, fn in ((L("Grupla:", "Group by:"), self.g1, self.keys2, 17, self.fill), (L("sonra:", "then:"), self.g2, self.keys2, 17, self.fill),
+                                           (L("Dönem:", "Period:"), self.per_v, self.per, 12, self.load)):
+                ttk.Label(bar, text=text).pack(side="left")
+                cb = ttk.Combobox(bar, textvariable=var, values=list(vals), state="readonly", width=w); cb.pack(side="left", padx=(4, 10))
+                cb.bind("<<ComboboxSelected>>", lambda e, fn=fn: fn())
+            ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
+            self.q = tk.StringVar(); self.q_after = None; self.q.trace_add("write", lambda *a: self.typed())
+            ttk.Entry(bar, textvariable=self.q, width=22).pack(side="left", padx=(4, 10))
+            self.mine = tk.BooleanVar(value=False); self.only_un = tk.BooleanVar(value=False)
+            ttk.Checkbutton(bar, text=L("gönderdiklerim de", "my sent mails too"), variable=self.mine, command=self.load).pack(side="left")
+            ttk.Checkbutton(bar, text=L("sadece okunmamış", "unread only"), variable=self.only_un, command=self.load).pack(side="left", padx=8)
+            ttk.Button(bar, text="↻", width=3, command=self.load).pack(side="left")
+            self.tbar = ttk.Frame(self); self.bar = bar
+            self.tl = ttk.Label(self.tbar, foreground="#1F4E78", font=("Segoe UI", 10, "bold")); self.tl.pack(side="left")
+            ttk.Button(self.tbar, text=L("✕ Konu filtresini kaldır", "✕ Remove subject filter"), command=lambda: self.set_topic(None)).pack(side="left", padx=10)
+            self.info = ttk.Label(self, foreground="#555"); self.info.pack(side="bottom", anchor="w", pady=(4, 0))
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            self.t = ttk.Treeview(tf, columns=("who", "n", "un", "last"), selectmode="browse")
+            self.heads = {"#0": L("Grup / mail", "Group / mail"), "who": L("Kimden", "From"), "n": L("Mail", "Mails"),
+                          "un": L("Okunmamış", "Unread"), "last": L("Son mail", "Last mail")}
+            for c, w in (("#0", 560), ("who", 200), ("n", 70), ("un", 90), ("last", 140)):
+                self.t.heading(c, text=self.heads[c], command=(lambda c=c: self.sort_by(c)) if c != "who" else "")
+                self.t.column(c, width=w, anchor="w", stretch=(c == "#0"))
+            sb = ttk.Scrollbar(tf, orient="vertical", command=self.t.yview); self.t.configure(yscrollcommand=sb.set)
+            self.t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+            self.t.tag_configure("grp", font=("Segoe UI", 10)); self.t.tag_configure("un", font=("Segoe UI", 10, "bold"))
+            self.t.bind("<<TreeviewOpen>>", lambda e: self.expand(self.t.focus()))
+            self.t.bind("<Double-1>", self.dbl); self.t.bind("<Return>", lambda e: self.go())
+            self.sort = ("last", True); self.topic = None; self.rows = []; self.nodes = {}; self.loaded = False
+
+        def typed(self):
+            if self.q_after:
+                self.after_cancel(self.q_after)
+            self.q_after = self.after(250, self.fill)
+
+        def set_topic(self, kok):
+            """kok: bu konudaki butun mailler, tarih sirasiyla ve gruplamadan (None: filtreyi kaldir)."""
+            if kok is not None and self.topic is None:
+                self.before = (self.g1.get(), self.g2.get())
+                none = list(self.keys2)[-1]; self.g1.set(none); self.g2.set(none)
+            elif kok is None and self.topic is not None:
+                self.g1.set(self.before[0]); self.g2.set(self.before[1])
+            self.topic = kok
+            if kok is None:
+                self.tbar.pack_forget()
+            else:
+                self.q.set("")
+                self.tl.config(text=L("▸ Konu: ", "▸ Subject: ") + (kok[:90] or "-")); self.tbar.pack(fill="x", pady=(0, 6), after=self.bar)
+            self.load()
+
+        def load(self):
+            self.loaded = True
+            w, a = [], []
+            if self.topic is not None:       # konu: donem ve gonderen secimi karismasin, hepsi gelsin
+                w.append("(m.kok = ? or (m.kok is null and konu_kok(m.subject) = ?))"); a += [self.topic, self.topic]
+            else:
+                w.append("m.received >= ?")
+                a.append((dt.datetime.now() - dt.timedelta(days=self.per[self.per_v.get()])).strftime("%Y-%m-%d"))
+                if not self.mine.get():
+                    w.append("coalesce(m.ben, 0) = 0")
+            if self.only_un.get():
+                w.append("m.unread = 1")
+            hid = sorted(getattr(app, "hidden_stores", None) or ())
+            if hid:
+                w.append(f"m.store not in ({','.join('?' * len(hid))})"); a += hid
+            self.config(cursor="watch"); self.update_idletasks()
+            try:
+                self.rows = self.db.execute("select m.k, m.received, m.sender, m.subject, m.folder, coalesce(m.unread, 0), m.kok from mails m where "
+                                            + " and ".join(w) + " order by m.received desc", a).fetchall()
+            finally:
+                self.config(cursor="")
+            self.fill()
+
+        def key_of(self, r, by):
+            """(anahtar, gorunen ad)"""
+            if by == "month":
+                return (r[1] or "")[:7], (r[1] or "")[:7]
+            if by == "topic":
+                s = r[6] if r[6] is not None else ortak.konu_kok(r[3]); return s, s or L("(konu yok)", "(no subject)")
+            if by == "folder":
+                return r[4], (r[4] or "").lstrip("\\") or "-"
+            addr = ortak.smtp_of(r[2]).lower()
+            if by == "domain":
+                d = addr.split("@")[-1]; return d, d or L("(adres yok)", "(no address)")
+            if by == "addr":
+                return addr or person_key(r[2] or ""), addr or name_of(r[2]) or "-"
+            return person_key(r[2] or "") or addr, name_of(r[2]) or addr or "-"
+
+        def month_name(self, ym):
+            tr = "Ocak Şubat Mart Nisan Mayıs Haziran Temmuz Ağustos Eylül Ekim Kasım Aralık".split()
+            en = "January February March April May June July August September October November December".split()
+            try:
+                i = int(ym[5:7]) - 1; return f"{L(tr[i], en[i])} {ym[:4]}"
+            except (ValueError, IndexError):
+                return ym or "-"
+
+        def fill(self):
+            self.q_after = None
+            q = ortak.norm(self.q.get().strip()).split()
+            rows = [r for r in self.rows if all(x in ortak.norm((r[2] or "") + " " + (r[3] or "")) for x in q)] if q else self.rows
+            by = [b for b in (self.keys2[self.g1.get()], self.keys2[self.g2.get()]) if b]
+            if len(by) == 2 and by[0] == by[1]:
+                by = by[:1]
+            self.t.delete(*self.t.get_children()); self.nodes = {}
+            self.add_rows("", rows, by)
+            un = sum(r[5] for r in rows); top = len(self.t.get_children()) if by else 0
+            self.info.config(text=(f"{top} " + L("grup", "groups") + "  ·  " if by else "") + f"{len(rows)} mail  ·  {un} " + L("okunmamış", "unread"))
+            for c, txt in self.heads.items():
+                self.t.heading(c, text=txt + ((" ▼" if self.sort[1] else " ▲") if c == self.sort[0] else ""))
+
+        def add_rows(self, parent, rows, by):
+            if not by:
+                rows = sorted(rows, key=lambda r: r[1] or "", reverse=self.sort[1] if self.sort[0] == "last" else True)
+                for r in rows[:self.MAX_ROWS]:
+                    self.t.insert(parent, "end", iid="m:" + r[0], text="✉ " + (r[3] or "-"), values=(name_of(r[2]), "", "●" if r[5] else "", r[1]),
+                                  tags=("un",) if r[5] else ())
+                if len(rows) > self.MAX_ROWS:
+                    self.t.insert(parent, "end", text=L(f"… {len(rows) - self.MAX_ROWS} mail daha (dönemi daralt)", f"… {len(rows) - self.MAX_ROWS} more (narrow the period)"))
+                return
+            groups = {}
+            for r in rows:
+                k, name = self.key_of(r, by[0])
+                groups.setdefault(k, [name, []])[1].append(r)
+            data = [(name, k, len(rs), sum(r[5] for r in rs), max(r[1] or "" for r in rs), rs) for k, (name, rs) in groups.items()]
+            data.sort(key=lambda d: d[4], reverse=True)                   # esitlikte yeni ustte
+            col = {"#0": lambda d: d[1] if by[0] == "month" else ortak.norm(d[0]), "n": lambda d: d[2], "un": lambda d: d[3], "last": lambda d: d[4]}[self.sort[0]]
+            data.sort(key=col, reverse=self.sort[1])
+            for name, k, n, un, last, rs in data:
+                iid = f"g{len(self.nodes)}"; self.nodes[iid] = (rs, by[1:])
+                self.t.insert(parent, "end", iid=iid, text=self.month_name(name) if by[0] == "month" else name, values=("", n, un or "", last), tags=("grp",))
+                self.t.insert(iid, "end", iid=iid + ":x")                 # acilinca doldurulur
+
+        def expand(self, iid):
+            if self.t.exists(iid + ":x"):
+                self.t.delete(iid + ":x"); self.add_rows(iid, *self.nodes[iid])
+
+        def sort_by(self, c):
+            self.sort = (c, not self.sort[1] if self.sort[0] == c else c != "#0"); self.fill()
+
+        def dbl(self, e):
+            if self.t.identify_row(e.y).startswith("m:"):
+                self.go(); return "break"
+
+        def go(self):
+            sel = self.t.selection()
+            if sel and sel[0].startswith("m:"):
+                app.reveal_mail(sel[0][2:])
+
+    return ActionsPanel, CalendarPanel, PeoplePanel, AIPanel, GroupsPanel
