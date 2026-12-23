@@ -322,8 +322,8 @@ def make(L, ortak, app):
         def __init__(self, master):
             super().__init__(master, padding=(10, 10, 10, 6))
             self.db = app.db
-            panel_title(self, L("👤 Kişiler", "👤 People"), L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Çift tık → o kişiden gelen mailler.",
-                                   "People who mail me (system addresses excluded). Double-click → mails from that person."))
+            panel_title(self, L("👤 Kişiler", "👤 People"), L("Bana mail atan kişiler (sistem/kurum adresleri hariç). Tıkla → kişi kartı altta açılır. Çift tık → o kişiden gelen mailler.",
+                                   "People who mail me (system addresses excluded). Click → person card below. Double-click → mails from that person."))
             bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
             ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
             self.q = tk.StringVar(); self.q.trace_add("write", lambda *a: self.fill())
@@ -336,7 +336,14 @@ def make(L, ortak, app):
             cb.pack(side="left", padx=6); cb.bind("<<ComboboxSelected>>", lambda e: self.load())
             ttk.Button(bar, text=L("📊 Excel", "📊 Excel"), command=self.export).pack(side="left", padx=6)
             self.info = ttk.Label(bar, text="", foreground="#555"); self.info.pack(side="right")
-            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            pw = ttk.PanedWindow(self, orient="vertical"); pw.pack(fill="both", expand=True)
+            tf = ttk.Frame(pw); pw.add(tf, weight=1); cf = ttk.Frame(pw); pw.add(cf, weight=1)
+            c = self.card = tk.Text(cf, wrap="none", height=14, font=("Segoe UI", 10), padx=14, pady=8, cursor="arrow", spacing1=1, spacing3=1, tabs=("110",), state="disabled")
+            cs = ttk.Scrollbar(cf, orient="vertical", command=c.yview); c.configure(yscrollcommand=cs.set)
+            c.pack(side="left", fill="both", expand=True, pady=(6, 0)); cs.pack(side="right", fill="y")
+            c.tag_configure("name", font=("Segoe UI", 13, "bold")); c.tag_configure("h", font=("Segoe UI", 10, "bold"), foreground="#12365E", spacing1=8)
+            c.tag_configure("dim", foreground="#888")
+            c.tag_bind("ln", "<Enter>", lambda e: c.config(cursor="hand2")); c.tag_bind("ln", "<Leave>", lambda e: c.config(cursor="arrow"))
             cols = ("name", "addr", "n", "star", "last", "mine", "acts")
             heads = {"name": L("Kişi", "Person"), "addr": L("Adres", "Address"), "n": L("Gelen", "Received"),
                      "star": L("★ bana özel", "★ personal"), "last": L("Son mail", "Last mail"),
@@ -345,7 +352,57 @@ def make(L, ortak, app):
             self.t.configure(selectmode="browse")
             self.t.bind("<Double-1>", lambda e: self.open_person() if self.t.identify_region(e.x, e.y) == "cell" else None)
             self.t.bind("<Return>", lambda e: self.open_person())
-            self.all = []; self.loaded = False
+            self.t.bind("<<TreeviewSelect>>", lambda e: self.t.selection() and self.show_card(self.all[int(self.t.selection()[0])][7]))
+            self.all = []; self.loaded = False; self.carded = ""
+
+        def open_card(self, sender):
+            """Mail listesinden gelindi: kisi listede varsa sec, yoksa (eski ya da ortak kutu) sadece karti goster."""
+            self.q.set("")
+            if not self.loaded:
+                self.load()
+            i = next((str(i) for i, o in enumerate(self.all) if o[7] == sender), None)
+            if i and self.t.exists(i):
+                self.t.selection_set(i); self.t.see(i)
+            else:
+                self.t.selection_set(())
+            self.show_card(sender)
+
+        def show_card(self, sender):
+            """Kisi karti: kim kimden ne bekliyor, acik aksiyonlar, son konular."""
+            db, c, me = self.db, self.card, person_key(sender); self.carded = sender
+            c.config(state="normal"); c.delete("1.0", "end")
+            for g in c.tag_names():
+                if g.startswith("k_"):
+                    c.tag_delete(g)
+            def rows(title, rs, none=""):
+                c.insert("end", title + "\n", ("h",))
+                for k, when, text in rs:
+                    i = f"k_{c.index('end-1c')}"; c.insert("end", f"{when}\t{text[:140]}\n", ("ln", i)); c.tag_bind(i, "<Button-1>", lambda e, k=k: app.reveal_mail(k))
+                if not rs:
+                    c.insert("end", (none or L("yok", "none")) + "\n", ("dim",))
+            d8 = lambda s: f"{s[8:10]}.{s[5:7]}.{s[:4]}"
+            to_him = lambda to: any(person_key(p) == me for p in (to or "").split(";") if p.strip())
+            got = db.execute("select k, received, subject, kok from mails indexed by ix_mails_sender where sender = ? order by received desc limit 200", (sender,)).fetchall()
+            mine = [r for r in db.execute("select received, to_, id from mails where ben = 1 order by received desc").fetchall() if to_him(r[1])][:200]
+            ids = [r[2] for r in mine]
+            sent = db.execute(f"select k, received, subject, kok from mails where id in ({','.join('?' * len(ids))})", ids).fetchall() if ids else []
+            c.insert("end", name_of(sender) + "\n", ("name",))
+            c.insert("end", f"{ortak.smtp_of(sender) or '-'}  ·  " + L("ondan son mail: ", "last from them: ") + (d8(got[0][1]) if got else "-")
+                     + L("  ·  senden son mail: ", "  ·  last from you: ") + (d8(mine[0][0]) if mine else "-") + "\n", ("dim",))
+            w, a = app.view_where("bekleyen")
+            rs = db.execute("select m.k, m.received, m.subject from mails m where m.sender = ? and " + " and ".join(f"({x})" for x in w) + " order by m.received", [sender] + a).fetchall()
+            rows(L(f"↩ Senden bekliyor ({len(rs)})", f"↩ Waiting for you ({len(rs)})"), [(r[0], d8(r[1]), r[2] or "-") for r in rs])
+            w, a = app.view_where("gelmeyen")
+            rs = [r for r in db.execute("select m.k, m.received, m.subject, m.to_ from mails m where " + " and ".join(f"({x})" for x in w) + " order by m.received", a).fetchall() if to_him(r[3])]
+            rows(L(f"⏳ Sen ondan bekliyorsun ({len(rs)})", f"⏳ You are waiting for them ({len(rs)})"), [(r[0], d8(r[1]), r[2] or "-") for r in rs])
+            rs = db.execute("select a.k, a.due, coalesce(nullif(a.note, ''), m.subject, '-') from actions a cross join mails m on m.k = a.k where a.done = 0 and m.sender = ? order by a.due", (sender,)).fetchall()
+            if rs:
+                rows(L(f"⚑ Açık aksiyonlar ({len(rs)})", f"⚑ Open actions ({len(rs)})"), [(r[0], show_date(r[1]) or "-", r[2]) for r in rs])
+            tp = {}
+            for r in sorted(got + sent, key=lambda r: r[1] or "", reverse=True):
+                tp.setdefault(r[3] if r[3] is not None else ortak.konu_kok(r[2]), []).append(r)
+            rows(L("Son konular", "Recent subjects"), [(v[0][0], d8(v[0][1]), (ortak.SUBJ_PREFIX.sub("", v[0][2] or "") or "-") + (f"   ({len(v)} mail)" if len(v) > 1 else "")) for v in list(tp.values())[:8]])
+            c.config(state="disabled"); c.yview_moveto(0)
 
         def load(self):
             self.loaded = True
@@ -354,9 +411,9 @@ def make(L, ortak, app):
             self.config(cursor="watch"); self.update()
             try:
                 rows = self.db.execute(
-                    "select sender, count(*), sum(onem like '%★%'), max(received) from mails "
+                    "select sender, count(*), sum(onem like '%★%'), max(received) from mails indexed by ix_mails_liste "
                     "where ben=0 and received>=? group by sender order by max(received) desc limit 800", (since,)).fetchall()
-                acts = dict(self.db.execute("select m.sender, count(*) from actions a join mails m on m.k=a.k where a.done=0 group by m.sender").fetchall())
+                acts = dict(self.db.execute("select m.sender, count(*) from actions a cross join mails m on m.k=a.k where a.done=0 group by m.sender").fetchall())
                 out = []
                 for snd, n, star, last in rows:
                     nm = name_of(snd)
@@ -770,4 +827,435 @@ def make(L, ortak, app):
             if sel and sel[0].startswith("m:"):
                 app.reveal_mail(sel[0][2:])
 
-    return ActionsPanel, PeoplePanel, AIPanel, GroupsPanel
+    # ======================================================== NUMARALI YAZISMALAR + BELGE GECMISI
+    class DocsPanel(ttk.Frame):
+        """Transmittal/letter listesi: ayni mailin kopyalari tek satir. Numara verilirse o belgenin butun gecmisi."""
+        MIN_SERIES = 5                       # bir numara dizisi sayilmak icin en az bu kadar farkli numara
+        MAX_HIST = 400
+
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            panel_title(self, L("Transmittal ve belgeler", "Transmittals and documents"), L(
+                "Aynı mail birkaç kutudan geldiyse tek satırdır, ▸ ile kopyaları açılır.\nCevap ve yorumlar ayrı satırda kalır. Hiçbir mail silinmez.\nÇift tık: maile git. Sağ tık: belge geçmişi.",
+                "The same mail received through several mailboxes is one row, ▸ opens the copies.\nReplies and comments stay on their own row. Nothing is deleted.\nDouble-click: go to the mail. Right-click: document history."))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6)); self.bar = bar
+            ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
+            self.q = tk.StringVar(); self.q_after = None; self.q.trace_add("write", lambda *a: self.typed())
+            ttk.Entry(bar, textvariable=self.q, width=28).pack(side="left", padx=(4, 10))
+            self.all_kinds = L("(tüm türler)", "(all types)")
+            self.kind = tk.StringVar(value=self.all_kinds)
+            ttk.Label(bar, text=L("Tür:", "Type:")).pack(side="left")
+            self.kcb = ttk.Combobox(bar, textvariable=self.kind, state="readonly", width=26); self.kcb.pack(side="left", padx=(4, 10))
+            self.kcb.bind("<<ComboboxSelected>>", lambda e: self.fill())
+            self.per = {L("Son 7 gün", "Last 7 days"): 7, L("Son 30 gün", "Last 30 days"): 30, L("Son 90 gün", "Last 90 days"): 90, L("Son 1 yıl", "Last year"): 365}
+            self.per_v = tk.StringVar(value=L("Son 30 gün", "Last 30 days"))
+            ttk.Label(bar, text=L("Dönem:", "Period:")).pack(side="left")
+            pc = ttk.Combobox(bar, textvariable=self.per_v, values=list(self.per), state="readonly", width=12); pc.pack(side="left", padx=(4, 10))
+            pc.bind("<<ComboboxSelected>>", lambda e: self.load())
+            ttk.Button(bar, text="↻", width=3, command=self.load).pack(side="left")
+            ttk.Button(bar, text=L("Excel'e aktar", "Export to Excel"), command=self.export).pack(side="left", padx=8)
+            self.hbar = ttk.Frame(self)
+            ttk.Button(self.hbar, text=L("← Listeye dön", "← Back to list"), command=lambda: self.set_number(None)).pack(side="left")
+            self.hl = ttk.Label(self.hbar, foreground="#1F4E78", font=("Segoe UI", 11, "bold")); self.hl.pack(side="left", padx=10)
+            self.info = ttk.Label(self, foreground="#555"); self.info.pack(side="bottom", anchor="w", pady=(4, 0))
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            self.heads = {"#0": L("Numara", "Number"), "date": L("Tarih", "Date"), "who": L("Kimden", "From"), "subj": L("Konu", "Subject"),
+                          "text": L("Ne diyor", "What it says"), "n": L("Kopya", "Copies"), "files": L("Ek", "Files")}
+            self.t = ttk.Treeview(tf, columns=("date", "who", "subj", "text", "n", "files"), displaycolumns=("date", "who", "n", "files", "subj", "text"), selectmode="browse")
+            for c, w in (("#0", 200), ("date", 125), ("who", 150), ("subj", 250), ("text", 250), ("n", 60), ("files", 40)):
+                self.t.heading(c, text=self.heads[c], command=lambda c=c: self.sort_by(c)); self.t.column(c, width=w, anchor="w", stretch=c in ("subj", "text"))
+            sb = ttk.Scrollbar(tf, orient="vertical", command=self.t.yview); self.t.configure(yscrollcommand=sb.set)
+            self.t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+            self.t.tag_configure("copy", foreground="#888"); self.t.tag_configure("mine", background="#EAF6EC")
+            self.t.bind("<Double-1>", lambda e: self.go(e)); self.t.bind("<Return>", lambda e: self.go()); self.t.bind("<Button-3>", self.menu)
+            self.sort = ("date", True); self.groups = []; self.keys = {}; self.cache = {}; self.number = None; self.loaded = False; self.job = 0
+
+        def typed(self):
+            if self.q_after:
+                self.after_cancel(self.q_after)
+            self.q_after = self.after(250, self.fill)
+
+        def set_number(self, num):
+            """num: bu numaranin gectigi butun mailler, eskiden yeniye (None: listeye don)."""
+            self.number = num
+            self.q.set("")
+            if num:
+                self.bar.pack_forget(); self.hbar.pack(fill="x", pady=(0, 6), before=self.info); self.hl.config(text=num); self.sort = ("date", False)
+            else:
+                self.hbar.pack_forget(); self.bar.pack(fill="x", pady=(0, 6), before=self.info); self.sort = ("date", True)
+            self.load()
+
+        def load(self):
+            """Okuma ve kopya bulma arka planda: pencere beklemez."""
+            import threading, queue
+            self.loaded = True; self.job += 1
+            job, num, out, cache = self.job, self.number, queue.Queue(), self.cache
+            since = (dt.datetime.now() - dt.timedelta(days=self.per[self.per_v.get()])).strftime("%Y-%m-%d")
+            hid = sorted(getattr(app, "hidden_stores", None) or ())
+            self.info.config(text=L("Yükleniyor…", "Loading…"))
+            stop = lambda: self.job != job
+            def work():
+                import time
+                try:
+                    db = ortak.connect(readonly=True)
+                    try:
+                        sel = "select m.id, m.k, m.received, m.sender, m.subject, m.attachments, substr(m.body, 1, 9000), coalesce(m.ben, 0) from mails m "
+                        w = f" and m.store not in ({','.join('?' * len(hid))})" if hid else ""
+                        if num:
+                            rows = db.execute(sel + "join (select rowid from mails_fts where mails_fts match ?) f on f.rowid = m.id where 1=1" + w
+                                              + f" order by m.received desc limit {self.MAX_HIST}", ['"' + ortak.norm(num) + '"'] + hid).fetchall()
+                        else:
+                            ids = [i for i, s in db.execute("select id, subject from mails m indexed by ix_mails_liste where received >= ? and coalesce(ben, 0) = 0" + w, [since] + hid)
+                                   if ortak.num_of(s)]
+                            rows = []
+                            for i in range(0, len(ids), 500):
+                                if stop():
+                                    return
+                                part = ids[i:i + 500]; rows += db.execute(sel + f"where m.id in ({','.join('?' * len(part))})", part).fetchall()
+                            kinds = {}
+                            for r in rows:
+                                n = ortak.num_of(r[4]); kinds.setdefault(ortak.num_kind(n), set()).add(n)
+                            rows = [r for r in rows if len(kinds[ortak.num_kind(ortak.num_of(r[4]))]) >= self.MIN_SERIES]
+                    finally:
+                        db.close()
+                    res = []
+                    for i, g in enumerate(ortak.group_copies(rows, app.ai_closing, cache, stop)):
+                        if stop():
+                            return
+                        if i % 10 == 0:
+                            time.sleep(0.001)        # pencereye yol ver
+                        # gosterilecek kopya: insanin/ortak kutunun gonderdigi ilk mail; sadece bildirim varsa o
+                        ms = g["mails"]; m = next((x for x in ms if not ortak.AUTO_SENDER.search(x[3] or "")), ms[0])
+                        res.append({"num": ortak.num_of(m[4]), "main": m[:6], "ben": m[7], "text": ortak.snippet(m[4], m[6], app.ai_closing),
+                                    "files": max(len(ortak.files_of(x[5])) for x in ms), "mails": [x[:6] for x in ms], "date": ms[0][2] or ""})
+                    out.put((res, ""))
+                except Exception as e:
+                    out.put(([], str(e)))
+            def poll():
+                if stop() or not self.winfo_exists():
+                    return
+                try:
+                    res, err = out.get_nowait()
+                except queue.Empty:
+                    self.after(60, poll); return
+                self.groups = res; self.fill(err)
+            threading.Thread(target=work, daemon=True).start(); self.after(30, poll)
+
+        def shown(self):
+            q = ortak.norm(self.q.get().strip()).split(); k = self.kind.get().rsplit(" (", 1)[0]
+            gs = [g for g in self.groups if (self.number or self.kind.get() == self.all_kinds or ortak.num_kind(g["num"]) == k)
+                  and all(x in ortak.norm(f"{g['main'][3]} {g['main'][4]} {g['text']}") for x in q)]
+            key = {"#0": lambda g: g["num"], "date": lambda g: g["date"], "who": lambda g: ortak.norm(g["main"][3]), "subj": lambda g: ortak.norm(self.subj(g["main"][4])),
+                   "text": lambda g: ortak.norm(g["text"]), "n": lambda g: len(g["mails"]), "files": lambda g: g["files"]}[self.sort[0]]
+            return sorted(sorted(gs, key=lambda g: g["date"], reverse=self.sort[1]), key=key, reverse=self.sort[1])
+
+        def subj(self, s):
+            """Konu: numara ayri sutunda oldugu icin tekrar yazilmaz; cevap/iletme isareti kalir."""
+            m = ortak.NUM.search(s or "")
+            if not m:
+                return s or ""
+            rest = s[m.end():].strip(" :-–")
+            return ("↩ " if ortak._REPLY.search(s) else "") + (rest or s)
+
+        def fill(self, err=""):
+            self.q_after = None
+            if err:
+                self.info.config(text=L("Okunamadı: ", "Could not read: ") + err); return
+            cnt = {}
+            for g in self.groups:
+                cnt.setdefault(ortak.num_kind(g["num"]), set()).add(g["num"])
+            cur = self.kind.get().rsplit(" (", 1)[0]
+            vals = [self.all_kinds] + [f"{k} ({len(v)})" for k, v in sorted(cnt.items(), key=lambda x: -len(x[1])) if k]
+            self.kcb["values"] = vals
+            if not self.number:
+                self.kind.set(next((v for v in vals[1:] if v.rsplit(" (", 1)[0] == cur), self.all_kinds))
+            self.t.delete(*self.t.get_children()); self.keys = {}
+            gs = self.shown()
+            for i, g in enumerate(gs):
+                m, n = g["main"], len(g["mails"]); iid = f"g{i}"; self.keys[iid] = (m[1], m[4])
+                self.t.insert("", "end", iid=iid, text=g["num"] or "-", values=(g["date"], name_of(m[3]), self.subj(m[4]), g["text"], n if n > 1 else "", g["files"] or ""),
+                              tags=("mine",) if g["ben"] else ())
+                if n > 1:
+                    for j, x in enumerate(g["mails"]):
+                        self.keys[f"{iid}.{j}"] = (x[1], x[4])
+                        self.t.insert(iid, "end", iid=f"{iid}.{j}", text=L("kopya", "copy"), values=(x[2], name_of(x[3]), x[4], "", "", ""), tags=("copy",))
+            tot = sum(len(g["mails"]) for g in gs)
+            t = L(f"{len(gs)} ayrı mail  ·  {tot - len(gs)} kopya gizlendi", f"{len(gs)} different mails  ·  {tot - len(gs)} copies folded")
+            if self.number and gs:
+                ds = sorted(g["date"][:10] for g in gs); f = lambda d: f"{d[8:10]}.{d[5:7]}.{d[:4]}"
+                t = L("İlk: ", "First: ") + f(ds[0]) + "  ·  " + L("Son: ", "Last: ") + f(ds[-1]) + "  ·  " + t
+                if tot >= self.MAX_HIST:
+                    t += L(f"  ·  sadece en yeni {self.MAX_HIST} mail", f"  ·  newest {self.MAX_HIST} mails only")
+            self.info.config(text=t)
+            for c, txt in self.heads.items():
+                self.t.heading(c, text=txt + ((" ▼" if self.sort[1] else " ▲") if c == self.sort[0] else ""))
+
+        def sort_by(self, c):
+            self.sort = (c, not self.sort[1] if self.sort[0] == c else c in ("date", "n", "files")); self.fill()
+
+        def go(self, e=None):
+            iid = self.t.identify_row(e.y) if e else (self.t.selection() or ("",))[0]
+            if iid in self.keys:
+                app.reveal_mail(self.keys[iid][0]); return "break"
+
+        def menu(self, e):
+            iid = self.t.identify_row(e.y)
+            if iid not in self.keys:
+                return
+            self.t.selection_set(iid); k, s = self.keys[iid]; m = tk.Menu(self, tearoff=0)
+            m.add_command(label=L("Maile git", "Go to the mail"), command=lambda: app.reveal_mail(k))
+            for n in dict.fromkeys(x[0].upper() for x in ortak.NUM.finditer(s or "")):
+                if n != self.number:
+                    m.add_command(label=L("Belge geçmişi: ", "Document history: ") + n, command=lambda n=n: self.set_number(n))
+            m.add_command(label=L("Numarayı kopyala", "Copy number"), command=lambda: app.copy(ortak.num_of(s)))
+            m.tk_popup(e.x_root, e.y_root)
+
+        def export(self):
+            export_excel(self, L, L("Transmittal", "Transmittals"),
+                         [L("Numara", "Number"), L("Tarih", "Date"), L("Kimden", "From"), L("Konu", "Subject"), L("Ne diyor", "What it says"), L("Kopya", "Copies"), L("Ek", "Files")],
+                         [[g["num"], g["date"], name_of(g["main"][3]), self.subj(g["main"][4]), g["text"], len(g["mails"]), g["files"]] for g in self.shown()], app.me_name())
+
+    # ======================================================== EKLER
+    class FilesPanel(ttk.Frame):
+        """Maillerdeki ek dosyalar: ad, gonderen, tarih. Dosyanin kendisi saklanmaz; cift tik maile gider."""
+        MAX_ROWS = 1500
+        KINDS = (("Excel", r"xls[xmb]?|csv"), ("PDF", r"pdf"), ("Word", r"doc[xm]?|rtf"), ("Zip", r"zip|rar|7z"))
+
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db
+            panel_title(self, L("Ekler", "Attachments"), L("Maillerle gelen dosyalar. İmza resimleri gizlidir.\nAynı dosya birkaç kez geldiyse en yenisi görünür.\nÇift tık: maile git, dosyayı Outlook'ta açarsın.",
+                                                       "Files that came with mails. Signature images are hidden.\nIf the same file came several times, the newest is shown.\nDouble-click: go to the mail, open the file in Outlook."))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            ttk.Label(bar, text=L("Ara:", "Search:")).pack(side="left")
+            self.q = tk.StringVar(); self.q_after = None; self.q.trace_add("write", lambda *a: self.typed())
+            ttk.Entry(bar, textvariable=self.q, width=30).pack(side="left", padx=(4, 10))
+            self.kind = tk.StringVar(value="")
+            for lab, v in ((L("Hepsi", "All"), ""),) + tuple((k, k) for k, _ in self.KINDS) + ((L("Diğer", "Other"), "x"),):
+                ttk.Radiobutton(bar, text=lab, value=v, variable=self.kind, command=self.fill).pack(side="left", padx=4)
+            self.per = {L("Son 30 gün", "Last 30 days"): 30, L("Son 90 gün", "Last 90 days"): 90, L("Son 1 yıl", "Last year"): 365, L("Tümü", "All"): 36500}
+            self.per_v = tk.StringVar(value=L("Son 90 gün", "Last 90 days"))
+            pc = ttk.Combobox(bar, textvariable=self.per_v, values=list(self.per), state="readonly", width=12); pc.pack(side="left", padx=(12, 8))
+            pc.bind("<<ComboboxSelected>>", lambda e: self.load())
+            self.one = tk.BooleanVar(value=True)
+            ttk.Checkbutton(bar, text=L("aynı dosyayı bir kez göster", "show the same file once"), variable=self.one, command=self.fill).pack(side="left")
+            self.info = ttk.Label(self, foreground="#555"); self.info.pack(side="bottom", anchor="w", pady=(4, 0))
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            self.t = tree(tf, ("file", "who", "date", "subj", "n"), {"file": L("Dosya", "File"), "who": L("Gönderen", "From"), "date": L("Tarih", "Date"),
+                                                                     "subj": L("Mail konusu", "Mail subject"), "n": L("Kaç kez", "Times")},
+                          {"file": 420, "who": 180, "date": 130, "subj": 460, "n": 70})
+            self.t.bind("<Double-1>", lambda e: self.go(self.t.identify_row(e.y))); self.t.bind("<Return>", lambda e: self.go((self.t.selection() or ("",))[0]))
+            self.rows = []; self.keys = []; self.loaded = False
+
+        def typed(self):
+            if self.q_after:
+                self.after_cancel(self.q_after)
+            self.q_after = self.after(250, self.fill)
+
+        def load(self):
+            self.loaded = True
+            hid = sorted(getattr(app, "hidden_stores", None) or ())
+            since = (dt.datetime.now() - dt.timedelta(days=self.per[self.per_v.get()])).strftime("%Y-%m-%d")
+            self.config(cursor="watch"); self.update_idletasks()
+            try:
+                self.rows = []
+                for k, rec, snd, sub, att in self.db.execute("select k, received, sender, subject, attachments from mails where received >= ? and attachments <> ''"
+                                                             + (f" and store not in ({','.join('?' * len(hid))})" if hid else "") + " order by received desc", [since] + hid):
+                    self.rows += [(f, k, rec, snd, sub) for f in ortak.files_of(att)]
+            finally:
+                self.config(cursor="")
+            self.fill()
+
+        def kind_of(self, f):
+            e = f.rsplit(".", 1)[-1].lower()
+            return next((k for k, rx in self.KINDS if re.fullmatch(rx, e)), "x")
+
+        def fill(self):
+            self.q_after = None
+            q = ortak.norm(self.q.get().strip()).split(); kd = self.kind.get()
+            rows = [r for r in self.rows if (not kd or self.kind_of(r[0]) == kd) and (not q or all(x in ortak.norm(f"{r[0]} {r[3]} {r[4]}") for x in q))]
+            cnt = {}
+            for r in rows:
+                cnt[r[0].lower()] = cnt.get(r[0].lower(), 0) + 1
+            if self.one.get():
+                seen = set(); rows = [r for r in rows if not (r[0].lower() in seen or seen.add(r[0].lower()))]
+            self.t.delete(*self.t.get_children()); self.keys = [r[1] for r in rows[:self.MAX_ROWS]]
+            for i, (f, k, rec, snd, sub) in enumerate(rows[:self.MAX_ROWS]):
+                n = cnt[f.lower()]; self.t.insert("", "end", iid=str(i), values=(f, name_of(snd), rec, sub, n if n > 1 else ""))
+            resort(self.t)
+            self.info.config(text=f"{len(rows)} " + L("dosya", "files") + (L(f"  ·  ilk {self.MAX_ROWS} gösteriliyor, aramayı daralt", f"  ·  first {self.MAX_ROWS} shown, narrow the search") if len(rows) > self.MAX_ROWS else ""))
+
+        def go(self, iid):
+            if iid:
+                app.reveal_mail(self.keys[int(iid)])
+
+    # ======================================================== BUGUN (sabah ozeti + son 7 gun)
+    class TodayPanel(ttk.Frame):
+        """Gunun ozeti: yeni ozel mailler, cevap bekleyenler, bugunun isleri, son 7 gunun sayilari. Sadece gosterir."""
+        MAX = 12
+
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            self.db = app.db; self.loaded = False
+            panel_title(self, L("Bugün", "Today"), L("Günün ilk açılışında kendiliğinden gelir.\nSatıra tıkla: maile git. Başlığa tıkla: listenin tamamı.",
+                                                  "Opens by itself the first time each day.\nClick a line: go to the mail. Click a heading: the whole list."))
+            bar = ttk.Frame(self); bar.pack(fill="x", pady=(0, 6))
+            ttk.Button(bar, text=L("▶ Cevap bekleyenlere tek tek bak", "▶ Go through awaiting mails one by one"), command=self.one_by_one).pack(side="left")
+            ttk.Button(bar, text="↻", width=3, command=self.load).pack(side="left", padx=8)
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            t = self.t = tk.Text(tf, wrap="none", font=("Segoe UI", 10), padx=14, pady=10, cursor="arrow", relief="flat", spacing1=2, spacing3=2)
+            sb = ttk.Scrollbar(tf, orient="vertical", command=t.yview); t.configure(yscrollcommand=sb.set, state="disabled", tabs=("110", "300"))
+            t.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+            t.tag_configure("h", font=("Segoe UI", 12, "bold"), foreground="#12365E", spacing1=14, spacing3=4)
+            t.tag_configure("day", font=("Segoe UI", 11), foreground="#555"); t.tag_configure("dim", foreground="#888")
+            t.tag_configure("late", foreground="#C0392B"); t.tag_configure("bar", foreground="#7FA8DB")
+            for g in ("ln", "hl"):
+                t.tag_bind(g, "<Enter>", lambda e: t.config(cursor="hand2")); t.tag_bind(g, "<Leave>", lambda e: t.config(cursor="arrow"))
+
+        def since(self):
+            """Yeni gunde: ozete en son baktigim andan beri. Ayni gun icinde sinir degismez, liste kaybolmaz."""
+            now = dt.datetime.now(); day = f"{now:%Y-%m-%d}"
+            if app.meta("summary_day") != day:
+                last = app.meta("summary_at") or (now - dt.timedelta(days=3 if now.weekday() == 0 else 1)).strftime("%Y-%m-%d 00:00")
+                low = (now - dt.timedelta(days=14)).strftime("%Y-%m-%d 00:00")       # uzun tatil: en fazla 14 gun
+                app.set_meta("summary_since", max(last, low)); app.set_meta("summary_day", day)
+                app.set_meta("summary_at", f"{now:%Y-%m-%d %H:%M}")
+            return app.meta("summary_since")
+
+        def one_by_one(self):
+            app.sort_col, app.sort_desc = "tarih", True; app.nav.selection_set("bekleyen"); app.root.update_idletasks()
+            app.root.after(80, app.focus_start)
+
+        def load(self):
+            self.loaded = True
+            db, t, today = self.db, self.t, app.today(); since = self.since(); y = t.yview()[0]
+            hid = sorted(getattr(app, "hidden_stores", None) or ()); hw = f" and m.store not in ({','.join('?' * len(hid))})" if hid else ""
+            t.config(state="normal"); t.delete("1.0", "end")
+            for g in t.tag_names():
+                if g.startswith(("k_", "v_")):
+                    t.tag_delete(g)
+            def head(text, view=None):
+                tags = ("h",)
+                if view:
+                    tags = ("h", "hl", "v_" + view); t.tag_bind("v_" + view, "<Button-1>", lambda e: app.nav.selection_set(view)); text += "  ▸"
+                t.insert("end", text + "\n", tags)
+            def row(k, when, who, subj, extra=""):
+                i = f"k_{t.index('end-1c')}"
+                who = re.sub(r"\s*\(.*", "", who) or who; subj = subj or "-"        # firma parantezi sutuna sigmiyor
+                t.insert("end", f"{when}\t{who[:22]}\t{subj[:85] + ('…' if len(subj) > 85 else '')}", ("ln", i)); t.insert("end", extra + "\n", ("late",))
+                t.tag_bind(i, "<Button-1>", lambda e: app.reveal_mail(k))
+            def more(n):
+                if n > self.MAX:
+                    t.insert("end", L(f"… {n - self.MAX} mail daha\n", f"… {n - self.MAX} more\n"), ("dim",))
+            sh = lambda d: f"{d[8:10]}.{d[5:7]} {d[11:16]}"
+            days = L("Pazartesi Salı Çarşamba Perşembe Cuma Cumartesi Pazar", "Monday Tuesday Wednesday Thursday Friday Saturday Sunday").split()
+            d = dt.date.today()
+            t.insert("end", f"{d:%d.%m.%Y} {days[d.weekday()]}  ·  " + L(f"{sh(since)} gününden beri gelenler\n", f"new since {sh(since)}\n"), ("day",))
+            # 1 yeni ozel mailler (iki kutuya dusen ayni mail bir kez)
+            rows, seen = [], set()
+            for r in db.execute("select m.k, m.received, m.sender, m.subject from mails m where m.received > ? and m.onem <> '' and coalesce(m.ben, 0) = 0 and "
+                                + app.AWAKE + hw + " order by m.received desc", [since, today] + hid).fetchall():
+                if r[1:] not in seen and not ortak.AUTO_SUBJECT.search(r[3] or ""):      # otomatik yanitlar haric
+                    seen.add(r[1:]); rows.append(r)
+            head(L(f"★ Sana özel yeni mailler ({len(rows)})", f"★ New personal mails ({len(rows)})"), "onem")
+            for r in rows[:self.MAX]:
+                row(r[0], sh(r[1]), name_of(r[2]), r[3])
+            more(len(rows))
+            if not rows:
+                t.insert("end", L("Yeni özel mail yok\n", "No new personal mail\n"), ("dim",))
+            # 2 cevap bekleyenler, en eskisi ustte
+            w, a = app.view_where("bekleyen")
+            rows = db.execute("select m.k, m.received, m.sender, m.subject from mails m where " + " and ".join(f"({c})" for c in w) + hw + " order by m.received", a + hid).fetchall()
+            head(L(f"↩ Cevabını bekleyenler ({len(rows)})", f"↩ Awaiting your reply ({len(rows)})"), "bekleyen")
+            for r in rows[:self.MAX]:
+                n = (d - dt.date.fromisoformat(r[1][:10])).days
+                row(r[0], sh(r[1]), name_of(r[2]), r[3], L(f"   {n} gündür", f"   {n} days") if n > 1 else "")
+            more(len(rows))
+            if not rows:
+                t.insert("end", L("Bekleyen yok 🎉\n", "Nothing waiting 🎉\n"), ("dim",))
+            # 3 bugunun isleri: gunu gelen aksiyonlar + bugune ertelenenler
+            acts = db.execute("select a.k, a.due, coalesce(m.sender, ''), coalesce(nullif(a.note, ''), m.subject, '') from actions a left join mails m on m.k = a.k "
+                              "where a.done = 0 and a.due <> '' and a.due <= ? order by a.due", (today,)).fetchall()
+            snz = db.execute("select s.k, s.until, m.sender, m.subject from snoozed s join mails m on m.k = s.k where s.until <= ? and s.until > ? order by s.until",
+                             (today, (d - dt.timedelta(days=7)).isoformat())).fetchall()
+            head(L(f"⚑ Bugünün işleri ({len(acts) + len(snz)})", f"⚑ Due today ({len(acts) + len(snz)})"), "actions")
+            for r in acts:
+                row(r[0], show_date(r[1])[:5], name_of(r[2]), r[3], L("   gecikti", "   overdue") if r[1] < today else "")
+            for r in snz:
+                row(r[0], "🕒 " + show_date(r[1])[:5], name_of(r[2]), r[3])
+            if not acts and not snz:
+                t.insert("end", L("Bugüne iş yok\n", "Nothing due today\n"), ("dim",))
+            # 4 geri kalanlar tek satir
+            rest = db.execute("select m.subject from mails m indexed by ix_mails_liste where m.received > ? and coalesce(m.ben, 0) = 0 and coalesce(m.onem, '') = ''" + hw, [since] + hid).fetchall()
+            nums = {ortak.num_of(r[0]) for r in rest} - {""}
+            t.insert("end", "\n" + L(f"Bunların dışında {len(rest)} mail geldi, {len(nums)} ayrı transmittal/belge numarası var.\n",
+                                     f"Besides these, {len(rest)} mails arrived with {len(nums)} different transmittal/document numbers.\n"), ("dim",))
+            self.week(t, d, hw, hid)
+            t.config(state="disabled"); t.yview_moveto(y)
+
+        def week(self, t, d, hw, hid):
+            """Son 7 gun, onceki 7 gunle karsilastirmali."""
+            a, b = (d - dt.timedelta(days=6)).isoformat(), (d - dt.timedelta(days=13)).isoformat()
+            per, who = {}, {}; cur = [0, 0, 0]; prev = 0
+            for rec, snd, ben, onem in self.db.execute("select m.received, m.sender, coalesce(m.ben, 0), coalesce(m.onem, '') from mails m indexed by ix_mails_liste where m.received >= ?" + hw, [b] + hid).fetchall():
+                if rec < a:
+                    prev += not ben; continue
+                if ben:
+                    cur[2] += 1; continue
+                cur[0] += 1; cur[1] += bool(onem); per[rec[:10]] = per.get(rec[:10], 0) + 1
+                if not ortak.is_quiet(snd):
+                    who[name_of(snd)] = who.get(name_of(snd), 0) + 1
+            t.insert("end", L("Son 7 gün", "Last 7 days") + "\n", ("h",))
+            t.insert("end", L(f"{cur[0]} mail geldi (önceki 7 gün {prev})  ·  {cur[1]} tanesi sana özel  ·  sen {cur[2]} gönderdin\n",
+                              f"{cur[0]} mails received (previous 7 days {prev})  ·  {cur[1]} personal  ·  you sent {cur[2]}\n"))
+            top = sorted(who.items(), key=lambda x: -x[1])[:5]
+            if top:
+                t.insert("end", L("En çok yazanlar: ", "Most mails from: ") + ",  ".join(f"{n} ({c})" for n, c in top) + "\n")
+            hi = max(per.values(), default=0); nm = L("Pzt Sal Çar Per Cum Cmt Paz", "Mon Tue Wed Thu Fri Sat Sun").split()
+            for i in range(6, -1, -1):
+                x = d - dt.timedelta(days=i); c = per.get(x.isoformat(), 0)
+                t.insert("end", f"{nm[x.weekday()]} {x:%d.%m}\t"); t.insert("end", "█" * (round(24 * c / hi) if hi else 0), ("bar",)); t.insert("end", f" {c}\n")
+
+    return ActionsPanel, PeoplePanel, AIPanel, GroupsPanel, DocsPanel, FilesPanel, TodayPanel
+
+
+# Sol menu simgeleri: kendi cizimimiz, PNG (base64). Boylar: 18 px ve 26 px (yuksek cozunurluklu ekran)
+ICONS = {
+    "today": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAADoogDrpADooQD//wD/fwD+tgD/AADrpADXmgD4qADqowB/fwCqqgD/vwD/mQDaowDijQDUfwC/fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC2kmTGAAAAQHRSTlMAtfqLAQL/AcoKBnMCAwQFDgkGBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAnQblwQAAAJhJREFUeNp1UFEWgyAMSyhVCoq63f+uK4jTjy0fvDaleWmAjhm2+3NjgYJE9uKLGBESchztvCZBfZO6QdLatjXKJOfUi6jt1wIRLWQxEfTdVQ3gFMJEYMt5qBdnnCunvjExM3TQSBqyUzaodLT5r0Wo1iGfgHqbeDUTh5vQf1bbQZuS1a6Dun5GCu34Rzi5haPPcDy93a4IP+R2BFfEJUv3AAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADspQD/fwD2qADrowD//wDjnQDrpADnoQDqowDUmgDoogDpowD9sQB/fwDumwD/vwD/wQD3sAC/fwCqqgC/vwDjnADenQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABphdpAAAAQHRSTlMA+gILKgEn1YxDDrdu/wIMBP+JBQMEQTcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsmBXHwAAAO5JREFUeNqNUtlyAyEME9jmWvZINm3//09rCAQ2nelET2BjS1gGPoGkEEjeg4cFLNgYwqan4/LAPlM7RA8vbOC7A7UqIbg7l2JFQrh5h4fsy7KLwPlb0GDtJc6vhonqhdis3ontPM6sEeCcGYircYOPkCLcYhTaOSZQF2dLOZsGLhQy5H8dvqd8oleY6Cm8I5ZITQe9LcgjlVFYw/8pMDFdG+7MPPENGTRkWFX/Jl4xf/mn1vnv+ct9UGfMOZ6XQfXxVh/knMfbTJFNTSF5zKY0KwVUNNjZysYn2GtqXoC2Nlur+rM25QGFkOSjvfwFLvwHkORFWSYAAAAASUVORK5CYII="),
+    "all": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAAzefM/f78AAP8ta9UA//8vcOFVVf8Af/8ubt0ubtwvceMAf38ub90ubdwvcNsqdtsubt0saeYwcuMubt4xcOEvcN8vb90vcN8xd+w4hP8ucOAzmf8ubOAAVVUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACNxliHAAAAQHRSTlMA/gQBFAHSAwKtK68Cy/kpFFkNWZ0UpGP/Yv+YBSEDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAqvzaxQAAAKNJREFUeNpVkFkSxCAIRAHXuESzz37/Yw6RykxC+SEPulEAOBSRJ1Lwj+NuzmSKMU6fHzNqjIg3RFshCfLU4RqWsmLWvnkQDNi12owDZw11GNTL6FS45JoOcr8ow0PGPsuAvaskrbR/H10Xr0QysWacwxKeiEXs+S3VIvb7sVqUbElTtHEL+cwktN2Zl1+SM85RY8GcFsIabR8bwJXV+3hFsokv52QFpSLz97YAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAAxdeoAf/8ubt0AAP8vbt1VVf8/f79VVaoubt0A//8ubt0tbdoubtw/f/8ucOEwcuQvae8ubt0AVaovcOEvceMvceIvZ9Ivb+EAf38ydd0vceIucdwvcN0vX88vcN8ubuBVqv8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACk8y/sAAAAQHRSTlMA/QL1AZUDBANRAcwrdQQnVQ6zA3CxlgmbAhfJKFsQkUwDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYTPAywAAAPtJREFUeNqFkumWgyAMhS9hU6Dibm072/u/5ER0LGM9p/zQmI9s1wBvj7KWOmtOyO6jI+nwWY9DO9ZAcYwpxXruAeY/ubBXei/5VeY5DT7Y1Tegx8hGcDtT6sa3w/rB4e2znF0KXTApbq9BK2TEvCMtZEMu2XO5VLP7JK3wUJsdJWeocuQ2pEKOqiXhjVJbE1LCn3xejcYQTVBeyAnur8XZeh5rbWlcmrWZgJEnHb7Do74LKb5QuIwlCaVMT05eqEyqMKzyan1kHRDrvq8b4HpktElqi8SucE8GslVlHFSBlJNIvS7JxnCyJ4mxqmcrxL9SD/F1gd4eYzjmF6S0CMlIwsCSAAAAAElFTkSuQmCC"),
+    "unread": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAArbN0yduxVVf8xcN4ucNzz9v0ubt4tbd0A//8ucN6FqussbNy3zfMfY9tTiOMAAP8wcuU+fesvcN1Ce+CXt+0haucvatXl7fsub980b94xbuM/f7+90fVVqv/B1PUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACPDM9/AAAAQHRSTlMA/P0D/UT+qogBfP90////AalBiP35/xX/UicuBP8D/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbPBp0QAAAI1JREFUeNptkNkSwjAIRQlSbGzSprWba///L4WoTHVyXjKcXMgEgBL+sMNn8xcASLAMlTEsItIVZzRmvCWAgNPoyAnkxglrUMXctSS0HXNWJ6TIjaYajoTnrLTYiB568Uk5aVmZV2k3pdNjJD1MfV8UpbNqVVJn+05d8IdK/xT6o9EH74u7ged+Ofdi5AUYFwXGyL9OcwAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAAsbd0xdOcxcN76+/4AVaoubt0vbdw/f/8ubtw/f7+Ute1olucwcN3G1/YA//9FfuExcuQwdOcAf/8nbORVVf8Af38eY9sAAP+90fQtbtxVqv9IgOLl7fsuaNy6z/QrcttVVaovceEvb94vceIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABDAj9wAAAAQHRSTlMA/v7+/wPVNQSVBP7/1P8B/Y4wAv4DAv8B/UsD//8W/x0DvazGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi11R6gAAANRJREFUeNq1ktkSgjAMRbMJiEDZVHDf/v8bbQpUQJ6c8T50pjnNbZoU4A+qojiaKI5WHdktHXdBA2FRrCcqitCGYdscaEEH2MIdAuIcGb0Yc6bUqGVat5LsuYfM+0TaOo3BoY3IBrtEu+iuRwFhIpKRhhmpFUmQgh5Z90wDanaW7ITs0WAzrPzJcleo6VVzdTNCrmRrmtlnaDkT5EyHOmfIFz9CKfk++J7MssYiPALEsF5CT9teYy6P78a/bk3l5laW4URl2Q+0WZqyGT7Haqbq94/2BtssCn2/AC0tAAAAAElFTkSuQmCC"),
+    "onem": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAADrpAD//wD2pwD/fwDnogDpowDtmwD/twD/AADpowD9sQDqowDnpACqqgC/fwDnoQDUfwB/fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABWL5P1AAAAQHRSTlMA+gENAk6REwcBtf/CLAMEagYCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXD7g6gAAAI1JREFUeNqFkFkSgzAMQ+U1C0uA+x+WAKZNv6qZLH7jWKMAoYL/kmJW5BehzuBvzdxUiBZVHiicyD9FzrvIQl2LyJ4zcEilQVWOPjPN0wumOV0mjOIv8vLYqiKYX/dbSbcHbZrCUxEOFdHEyDTRZn3LkUBg5P1FcjI8OVeYAa3hOtchZl/rEJDjW+SedALnGgMNN8hsJAAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADqpAD2pwD/fwDpowD//wDspADoogDooQDqogC/fwD/vwDkngCqqgDmmQD8sAD/AADMmQDnoQDknwB/fwCqVQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADiB9oVAAAAQHRSTlMA/AkC0AG1cCxVBAQyAw//AQWXQwIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAbf9v6gAAAMhJREFUeNqlUskWhCAMSwst4O4s//+rU+GN4DKnyQGxsSQNAn+jX38Q3ZICulvKwXtbbjAiEkXw3Xl4ED2u1CKjYzKwY1lqnYtA2KhQZJtenjj6jfLRtruvqOpz+QvvVePm1a2BLghrFhEMZ2awYskHw/HAwUr7SJNWRqc2rhHY+3x+3SHCtYtFGoqRKpUOYfVoBgjVRJ5bs7OciLY3I2CaKbxzkDMxpJF6zhYNxNlHOj8bMXORUIaxJaXTpblXeb4uvwDfbn/hA9VnBJvuWt8UAAAAAElFTkSuQmCC"),
+    "groups": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAB7Wvl5Wvd/f/+EYv+AXv97Wvl5Wfd7Wvn/AP91WPOqVf96WfdVVf9/P7+BXv+Vaf+BYP////9VVaoAAP+AXfx/AP9fX99mZv8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABZtw3AAAAAQHRSTlMA+jQC/v7NkrwBFgNCAwQ5BjoBAwG3AggFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAzq3OAAAAAJ9JREFUeNptkFkOgzAQQz1LMiRAge73P2kdoK2Q8I8nT7GVDAAbzewC9LTRcCqDdlTMFrTHQNCjc0nJVT0l8Uxk6JKI+KDNJKP8kK4obSjvt/yLLgiWuGiV5sHyO0xVFwV04jATUJymCtSFQ+G5BWULtsoW/NeT1pDDI4ThOL5LXjsa1w815BGRM564YchU1Hc0HwjO12PlWnqukGZc4QdemwVYkkH9JwAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAB6Wvl6Wvh/f/8AAP96Wvl3WPmAXv6GY/91Yv95WfhVVf+qVf+OY///AP96Wvh4Wff///9/f39/AP9/P/8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAxF0DLAAAAQHRSTlMA+M0CAbYT/v8NKgMDCgGWRAECAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAtLJDCQAAAMRJREFUeNqtUlsOwyAMMyTQ8ui79z/rCERbW63rzywhWZgkJgnwE5xJkAlYlY54ALOfXEUE+8YmzxK3Y+pN13WmtxlOqUMuEsF2piGQEmPBVXL/lt61/EWqtgS98WyVOiSJ4mjbyxmYlUYm/fYQQhh2YanSQ0dopUWfLXoEG0dnSh4rCTW3awk/NuyAi42DeZRTEL98WaRy5W+klNKNNJyiTrXioVaWUTaHdHE4lqlbQVkARKWet6fFGRMLqDSAqNL0sGwvMJcHTjWXl78AAAAASUVORK5CYII="),
+    "docs": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAArbN0ydesxdOEwcN0A//+xyfIAf38OWNgdYtpvm+cpbOC80fQvceMubt33+f0ucN7A0/V5oulShuMyd9wwZ9gAf/8vceIubt0ubt0ubtwAVaoAAP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQUgGoAAAAQHRSTlMA+P4U9wH/Av7+/v7/doj+ff/+/hQOAoi7fcYDAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAo4d5IQAAAIdJREFUeNptkNEOwiAMRVuobMCqbg7m1P//Tkslg8QdeDrcm7QAnPCBxLzfhZ3ZwkVUzk9z8LIDiF3RYCXiCoMoi/ER5CDJm63K3AqSaiouzrkFibrUWPC+pUhTQkA6VJinWW5TaPz4q3bFcFKclL6IXulHpUpUBfndr53ElL15uyobJ/2cP770DwddTGeTzAAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAArbN0xdOktbt4xcN76+/5VVf8ubt1UiOMAf/+Rs+3b5vk/f78fZNsvceIAAP8Af3/o7/svbdpFf+Jvm+hVqv8vcN0/f/8vceIvbtpVVaqJreywyPIA//8AVf8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC22i4HAAAAQHRSTlMA/f6x/v8D1v8C//8E/9ABAv9Q//8DUwSzZgP//wEDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/TeRtgAAALlJREFUeNp9klkSgyAQBQdEgsZAQOOS7f7HDLsyWOniQ+niMZYPwME7yCjo+P72AYRKD3cwq7xkpDR2y/MEQxEGQuYADSUFtImKHxRLqotqtUp4gjsoe6pvPcGV6h3UdKLoq7dMhNSBaQzm1qkKvlTjNTMSrLR2c2hdKXdNoAok5BapJmR9Bk8o2ozAd4kM+fNdWDG2j5jV6a/8xlMzLsAMj1SbTRa12VJtfLcWPkT4ciibzVRFDUPaDxEJCh5AejUcAAAAAElFTkSuQmCC"),
+    "files": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAABteI5+fn9lcIVkcYZoc4hlboRlb4Rocoj///9odIdlb4RnboRmcIZncYZkbYRlb4RmboIAAP9ra4ZVqqpVcXFVVapVVX9VVVViYnUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADvvG26AAAAQHRSTlMA/QJVKNWN57EBFNgslHJDsm4BEwMJAwYDDQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAX6LNRgAAAItJREFUeNplkNsSwyAIRBcVglpN0nv//0drO/GShBfgzC4zC9DKAONiVWf4Tp4QikQW90o8AilezN1qEHgGZBovOVpDSNOsbrv3QzZKmixdNu8fsUhBboeSHFUxnYxRzirVI8pE2XFFHjcSWIuVQg3wxlICFu3SIhljmDgSB99SXvHIqvlTBvRnDO0LntgEObJ6YoMAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAABsdoxmcIV9fn9lb4RlbYR1gJj///9jbIdacotoc4tmcIZkboRlcIVkboRncohpbHtmcYVlcYVXe3sAAP9caX9mb4RVVapmb4MA//9pcH9lb4R3gplVqqphaX99iqMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC4OT+5AAAAQHRSTlMA+q4D6yf+ARMKEs5SUGQxEpFoBwEWywOJASK1WgMi/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARy/x7gAAANJJREFUeNq90tmOwyAMBVBflpbYcSBr21n//y/HjEaqKO3r+AEiH5CsXIj+yntbLhv1dSbizE+APL05AHOpZ1q5MX7rWH13aYbkNAITdXZArXmFo/Jgg3MxsVdIN8YARNsWuH2ZhpYCcvyIChcBbsY0iu57GU9GIfV0Gl/T9I+k+pLq8F8Ie0tAnhACZhbxDVkmkS0x4STv7d84HxbHmnWlEWHt8kr1KwmuTWS3jQNEuagAZfPttWzxh/oG9DFnT/tcwcXuBdRGyTlRL9b6rOvlLj/hVgkB1t5vFQAAAABJRU5ErkJggg=="),
+    "bekleyen": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAADWK0P/AADvMUzjLkf/AH/aLUXVKUfXLEN/AAC/Pz+qAFXYLET/VVXSK0PXLET/Pz/MMzPYLUXgKEfgLkb/M2bGKj/hMUQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfM61+AAAAQHRSTlMASgH99wLzDm0CBAPTAyuwBAWeGcYFJBoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAstJWvgAAAIhJREFUeNplkOkShCAMg8PVcoru+f5vulDZETW/Oh9DkhYQOY2L3BUg4cNnskGZB+JEVihrVOQSDp9OZNRlZDVSVde3QXlBNmRNF718S9r/2eq7KhmP8meLmCzUhjQSrdo4vqXMOvcKgamijPYLSxJThp531IhER9+9kMs5nW+i8WTcznRXaFY/cf8DvmsJLBEAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADbLUXpMEr/AAD/AH/aLUXhLkfWK0O/Pz/ZLEXZLETVKkvZLETZLEX/Pz//VVXGHDh/AADqMErMM0jwKEmqVVXnL0iqAFX/f39/AH//AFXmMEhVAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABuMVwNAAAAQHRSTlMA9/4BArX9MQRm0RCRTgQDCQLZDAwDjAMCAgMVAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUKZVzgAAAMpJREFUeNqlkscSwzAIRBFIWN2x08v/f2eQi8aZkZND9qg3CwsI4C9poF2ypwzdGEPLZ6FTyKHhLURxHNqEMULI1vYfRakQdjWQrWZNQpRPblJ6ytOwmsijUgpnsTKuW0fUYApaxAUn6GfX/SjMd7NS9FI+LD6CgzBTYzlGk/VaUhiaINmufb5BZHQyUWXMPhBNsYKSIS1sfLXDw6NZgkzseEm1d0F6s5LNfQz67QPlvq5U0AnaF5K+bXSGNLYONOv15QsNu4x+fL83S3MGORhP+OQAAAAASUVORK5CYII="),
+    "gelmeyen": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAADtWgzqWQvzWAnrWQz/fwD/AAC/PwDnWQv8ZQ3cXQDnWAt/AAD1ZAnoWQx/fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAe+VohAAAAQHRSTlMA+zQLbgIBBKr/B9oCCZ8CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANTaNCQAAAHFJREFUeNptUEkSwDAIolHTLF3+/9tq08nShBsOKAgs4EGugpQCO0LcPsSgFDjgOJRJYKe0gMqI6jZJYHMxktQL9ys7xberu8n4XV1lcuacepGuo5xJ+sls9CqyDM35hdj6EP+oVugaC1ntONZePGfCA8c+AqqP8rXlAAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADsWgz4VQP/AADnWAr/fwDrWQvnWQzoWAv8YA3/PwDlWAuqVQB/fwC/PwD/Yw7fXw///wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACihTvcAAAAQHRSTlMA/AgBUgNrMcz/BLIDAgQSEAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE4QuZAAAAKJJREFUeNqVktsSgyAMRNdNIlhR2///2YJChfEy9ryRnYUsCZCgvSqMeIBAe63oNZZWAtwwDN2PeHCxmJiEvmvwlKlcGZZd9Vzm+jFAi6S5ULQPJdu8cZKmSxab4pAqYFxNsEM4wiXJ4eQrmGzjmQKTaHNi/0nXFwa5bINb8ye23Psxskg2pcwUefa9M6uhvPeh3IzyZgHWtWlQyJN1ozVsyb5hmwUxM+AE7AAAAABJRU5ErkJggg=="),
+    "ertelenen": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEV5WfgAAABVVf97WviEY/17WvmAXv+qVf94WfZ/f/94WvFwTvjq5v7+/v95Wvjd1f0AAP+hivl5WPfKvfx6Yv+smPtVVaqIXP+3pvvTyP3k3v7/AP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABdwHctAAAAQHRSTlP8AAMu/q/+A4oCDv///0P/Af58/w//Aw////8BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAc6j5SwAAAJ9JREFUeNpF0FcWxCAIBVAeWFImvU3Z/z4HMJ74YblHFCDY4GxzZj+QC3CJ7L4p1EIi6YiiW6eMlYJRoAY8KzFWg2UxVAMxxG7035ctScCUET1qKhSV0BE9RNTpW1Kp91Ue2oZPqHQH0nsYjhJYn6c+bAeFiLMm4ag/jsiWahMqllQxq6XkSaW7ICt7LGWP+NXmnMAucsEbUQjsjWpLC//NjwRmXErNBgAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEV5WfgAAAB/f/+CYvz7+v56WvmAXv5VVf97Wvl5WvZ4WPeQdvmqVf//AP9/P/96Wvinkvp/P7////9vTPjZ0P0AAP/p5P5/T++EXv/Etvx/AP/h2v11Yv9/f38AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACbNRoJAAAAQHRSTlP9AAL+/0z+A7EWL/8DAQTO/wQB//8B/xAb/wL/DQIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAW6NZWgAAAPpJREFUeNptktd2AyEMREcCRNnqtZ2e///N0BawHb2AdM8gEANqsdj5Ypee49xY+7g2tDCRD8YET8THiCIwDhABnMnpiZi8g0IOEefJnogpbBWkUAhZF9EX+01ycd+LED71jsiSKxql9VQ2jjKaKQgeEZSJ5YSqaECSZLjTT+vfEOBpQbzef8iQxYWMDOjamq1P6G0fkO0HYtda36Z64IyF3odBfOraz9OB/uIU1+n2HTPZ0uXju1qzro6t0qB4lBWycZkh/3o86cKd26dg0En/lDR776QKRbnQv7IZQKliADva5ogm8ybGB53WGMxWCzy/+DAV13Xmnv8Bw/cHv5YV/uYAAAAASUVORK5CYII="),
+    "actions": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUWpksAAAAVo0oVo0kA/wAA/3/6/fsAqlUFnD11yJQAfwArq1oKnUBJt3IVnkgVoUkAvz/P7NkAf38VoUiI0KPX7+CFz6CEzp8YsFAAfz/Y8OEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADVWqh2AAAAQHRSTlP9ALbHAQL/A/7+Av39/jc2BP8CQP//////BP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/INxhwAAAJNJREFUeNpt0FsOhCAMBdBewAICijrv/S90ioCaydy/nhTSlgAMeR32rG8rJQEjLhkLGUzqyCRGFjNdMsNShnr1OhIpoQH6aEmBNIyQauA8+5Nclc/ZFW6BYmIO8aDEdwrMSZo7Rc/Lwr48P/96cJVGev/7GalTrkM4Vycpo/4stAnJnpPSLWora/87DmCtabHlhF9b9QToHolEygAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUWpUoAAAAAf38Vo0r7/fwA/wAWokkKnkEAqlUFnD0A/38VpEoXoUhLuHO14cUWoUmm3LrE6NFtxY0VokgpqlkAfz80r2E2sGPY8OGDzp+Gz6GJ0aSv38EAvz8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADCjPrYAAAAQHRSTlP+AAK6/wHL/gP+ApVH//85////cv8E/////////wQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAImtOFgAAALxJREFUeNp90lsSgyAMBdAEsAFRfPfd/W+zAccWEL0ffHBEMiSAh4Gw1ouIsug/ifyA2EhgZ2UU2wVjqnGCLBNvMmnsYJeGtwE/aPckAwmUyS4RLxes9kQPN5fJjEq9TIm8qGt6KtwApmW5UUq98z6ztCYpg/jrAQjuSo1e0lPeBqWeQdK72Dj9KmmF5FjcVmlW/Jt/eUDQzhktv+el/HlPmlJqpV1b6QegkZcostkG4GxsELWuouho2Mr5AvUIB1AN9lsgAAAAAElFTkSuQmCC"),
+    "notlu": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEXpogEAAADllwDtpAD//wD34q/23aN/fwDqpADvwFXmngD12Zf/fwDnoQDmoQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADBNQd+AAAAQHRSTlP7AP4UAf//Aij+Lv8Ce4gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWtblAAAAAGNJREFUeNqdkNEKwCAIRb2zLau1///cpUlI7GmHAjtwoSsBuLHQkXRgcRimEjot+nhSAlOAkaY6HFV5qnK1a5wS1WlE9Rk0/gWb/ysEN+WpqGKhvNV+tLauQ6QaUuH7CivM475bEwOHQMTouQAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADspAHmnQDnoQD//wDpowD++/X9qQDssSr/vwC/fwD77tL/AAD11Yvzznj/swDrpADnogDmmgDvpwDooADwwlrfnwDz0H5/fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADRz7fCAAAAQHRSTlMA/f6xAVP/BP8EBP8B////yIoRO3r/CP8CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAi8J9wgAAAJtJREFUeNqVkkkWwyAMQ7HjlKEpmTrd/6SlAVxwYZG/4iH0LEBKHWhXoCfFFMsIFco+FuxTPky0DVCxbBR9Vt3nWprXsHlEUMIEMKRpUULmTzKMkNBcGIPC5W8Jf2ZWNyHClQGUUk4hpQLsxGi+hv/yasVIV35gw8WPBGdmNa9s1dr7ylCARRRA0zvXxo0Vz1/HqFu24NO2wEXlA5hcCFI+H3WHAAAAAElFTkSuQmCC"),
+    "cikarilan": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAABsdox+fn5VVapVVVVncYZlboRncYZmcYdncodocohmaoppaXBkboNmb4RkboRkbYJkbYM/f390gJhea3xlcYVVf38A//9ic4NVVX////9mb4Q/Pz9ga39VqqoAAP8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAKZbzAAAAQHRSTlMA+gIDA60lajiV1A4LybaRS3ME/xVNBgEfBgH+BDIDAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAtNpSyAAAAKBJREFUeNptkFcSwzAIRBfULPcap+f+twzGkmc8CT9oHmhZAMD4DbOCNTKYC2BMtYQqihV8iDF4fBJriDrSCLuugaMHkbv6pZw6ZYwodSeCuDha8AZqDAr4fsNM7dbG8Btg1WiIseoAtppGdlTvajZblq7qWIDZmBov0TKnxXxJHumLRYh9L36HTMCmncRc2R9kc1mEUDz/3MmebyYz0/MLFWMEXKlNWf0AAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAABqdIp+fn9VVapncodncYZmcYZmcYZmdIxkboZlb4UAAP8/f39VVVVncYdlboRncYdoao9lboRlboNVqqr///9lboRkboNdbn8A//9da4ZfX39mbn8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACdVT6GAAAAQHRSTlMA+wMDLLJM0xIx9gEEA21xiw6xUwMBxZYPARMIHgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA5iFJVAAAAOtJREFUeNqNkuuSgyAMhZPDXa1obe1t3/85N7CgMuN09vyCfElIzkD0Vf0XpkoK8GrB+0l3EN2QLhh2ANLOEqWI19rnSNGdnsxGkxoNi8z4qf1TlpPQY+UiFzYGunKXY+OyjCltoUtFj4Q6dvmRUZjuUVDMVcZ6iMgyX8soQ7qwCbQ3Yf3XUgmaBFxKE3jmWDfwWhIO26zScVtgB3LuDZttbxx9A5lj1UEvzB1PbfZWFNOEbRUGQOwPzCvOivKSoTqVdaNobNA22R8bAvqpzou7qv0efnLZ/mk+GXzW1uqZTkgZajgdDkqB/qVfc2IGSikv4ckAAAAASUVORK5CYII="),
+    "aihist": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAADGFXa9AH7DFXXCFHW5FnTKF3fCFHTEFHjPAHDAFHP/AP/DFXR/AH/bGIO/FHOqAFX/AAD/AKq+FHO/FXP/AH+9E3OqAKoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACKXuIgAAAAQHRSTlMA+QVTkAsRySkFbAGrAv6mAwEDJWECQgMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA88WbmgAAAI5JREFUeNp9UMkWxCAIg4BLrdYus/z/n45dbG0Pk0Oe5EGIELWwhu7oIILuLKeNszYdL5ARZVYxRwucLVJkjoc0kufP+oh1sMccBp0BhN1+7As5doWTtTXN6luMzzo4rnDBrCPworvoVPwV1BfFXyH7L0B5iARsm3YgyRAS2v+mMrnQ+3GE/DwL0TLRH/wAZZcDhnLqb80AAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADEFXa9AH7DFHTDFXR/AH/DFHT/AADCFHTEFXX/AP+qAFW+FXP/AH/EFXPDFXX/AKrMAGa/FHO9GXe/FHW/FXOZAGbMAJkAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACkHgSoAAAAQHRSTlMA+wTTqAJQAZMpAQMlAhZqAwVmElniBQUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9ZRBQAAAOBJREFUeNqlUkeSBCEMk01OHSb+/6djYKrTsqfRhSrLyEIG+AtnMEZEtkiX5n6wmbXj0R1+QZM0lL1mEKZ+MRDZUzvDW7DLXlGFtq/DpKfHirutnNJzTrteJiXuKhTls96NaIJxiZ1/YuW4UYv4okc1veDhsZl3ZS0ss6XEJmIK6HkYXuphhVJT046HQe8w62ZZaRv2cpJyf8oXytv715o9M5XLbtMMGy1Xpl2xNKPvaoNC93XwYVgSqsGJ+RSvy2hPns1oTy2ogDKgiqxJ/fcnDB2iuyjqG5YhlSAZRfyMDyqjBe6MNE8qAAAAAElFTkSuQmCC"),
+    "tags": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAANlIUAf38MkIEPlIUNlYUAmWYOjX8AVVX3+/sA//95w7tNr6MGlo8hm44AqlUPopEGjn8A/38MkYPA498Mj4IAv38A/wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB3fYidAAAAQHRSTlMA/QJRvcgFEQP/Afz8DP8D//wCjv9QBAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAqZDxSwAAAHJJREFUeNpl0FkOgDAIBNCBWrV13+9/Uy1Sgzpf5EGbAACWzAP+4VxELIVkw/70/EgShzJTQdS0k7FETQi9mUvUhtW+TTT1RNlYvicTx4wBzsjoOxkz5rsj4mW+0h3KbJfUuoGaEbWXiH3kvgz/rhW1OgE/ZQLr5+RlwgAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAAOlIUAfn4MkIENk4QAmWYDjX32+/oMkH8A//8MkoNJraIOk4MAv38vopQHj4CLy8QQo5JBqp4Mk4ROsKWAxr664Nwgm40OjX8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADtlKHfAAAAQHRSTlMA/QJSvAX9/zwBO//GBP/8////jP////8SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANvKNxAAAAJhJREFUeNp90usagyAIBmDAQq1VO2/3f6UrzRSZff/s9TEFAE5DOWe7xMrDo0sxMMmNlxumGOgFdes35kVbIH6+Zla2EY/WWn1moOtKI9e20TJb+9Z3if/63BGVxRsiozDa34UqJtSMwGjCr/cNG/ZqTsrcUee+Mld0QJoTvSnNVV3LVks2Lcn+SbQBqDEzBNScp/a0+XLxA0mAA+uBKdxAAAAAAElFTkSuQmCC"),
+    "saved": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAAubt0wc+YAAP8ubt0qf9Qtbdsubt0tbuIqZ9Q/f78AVf8Af/8tceI/f/8tcN0uct1VVf9VVaovceIucOAubdoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACoRS/KAAAAQHRSTlMA+P4B2AYprCUIBAMCJARUJgMDhX1NAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3CMwxQAAAFdJREFUeNrN0NkNgDAMA1DHKU1b7mv/VSmoIEAMgGXF0vsM8J0QBp/ThlaLqKMcoVTQ/xP5JprxSZyBhXQnQdhjGrFSUqFoHh1yvcVCSVHvm0+8HtbcZwOYegK3c0/JbQAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAAubt0wcuUAf/8qadwA//8wcOE/f78tbtwAAP8sbdoxduwvcuMvcOBVVf8ubOcvcN9VVaovcN0wb+AubuAubuAvb98vcuIAf38AP38AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADh78pUAAAAQHRSTlMA/f0CFgElBEwBMQ3PjQMV/wNL/mNM1bUCBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAcjqEeQAAAIBJREFUeNrtkssOwyAMBJfFKQRISN/N//9oUYkIKa0U9dw52RrZl13gxWhqsA+xV7ty8ugX0cFPrDlAFyWKquKvflcTvymq5bhRKQwX2KqzYpCU6Z3tFYcZ4xEYyHd1QZf2h4bdphxvDib3wcMFVxQQBaVhBiKbTumPY/5Z0efXT0McBUCvGJLRAAAAAElFTkSuQmCC"),
+    "people": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAAOlocNk4QAf38A//8NkoMPpJMNlIUNlYYNlIUAqqoAqlUNln8A/wANmJMAVVUKin8NkYMAv38Xi4sAqn8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABGsIjRAAAAQHRSTlMA+60CAUr/cs6HAwMLAQoDGDkECwYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADSk4SQAAAH5JREFUeNplkFkSwyAMQ2Uw2CRA0+X+Z61DoSX0fQlZo9EANIoHPOPK5i9PRk2qKeOX8+wiUXT+m9xwp0Yw2UOQjyUYsdt/ym5rl3lZVOU5LTuP9dVFY8chSqTpMNnbA9Ho3xene4UzTdTC1hhmS/DomwbR2VpGchMJ66+dvAH93wMRILG5KQAAAABJRU5ErkJggg==",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAAAOlIUAf38OkoQNlIUAqqoNk4QOlIQA//8JlY0Nk4QNkoQNk38Mi30AqlUMj4IAVVUAfz8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADm1IvEAAAAQHRSTlMA/QInzgOQbAEQs1MUJwMpAwQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAqaFoiQAAAKlJREFUeNp9kVkOxCAMQ50QAnSZ5f6XHURpoYSOf5B4UmI7QKcYMZfnDP2MZJBSeSxZFyJZLWMEKtKRveCoasV9n8dyosWMlBNRwhOSNLrQNtAP6LLh8DGxToOTYLuKqJvU4euXaTH/swuqwfFQI+MbqnsJnLvp97TEJHtjjDfddHmJvMkd0cZcq9WB5MsUnxEbGR0jryP2ChWpRUfH3K7YBajmkzNK+Ksff9UDmhGW+iYAAAAASUVORK5CYII="),
+    "stores": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEWhXAcAAAB/fwClWgedWgX/AACqYQagWwb/fwCgWwegWQWxaAn//wCoYAeZZgCfXAafXwCLRQChWwcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACU4iVfAAAAQHRSTlP9AAIUKgH52gKuLA4B2QVTCAuOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAdd4SRQAAAGJJREFUeNq1kEkSgCAMBLMgJuD+/8cKpMSoZ/sUuiZFZQARhwp24BrooTJz3l1qygqFuFqOayrFplRYRKgtBjDGynww3cqIAd8K0leFX1UsP9KiXuk21bPZYU24qno55CjPE7mpAk3xmp/EAAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAACgXAeqYQegWgZ/PwCgWwapVQD/fwC/PwChWwZ/fwD/AACnYAecWAWiWgefWwd/AACoYAegXAeeVwifWweRbQCgWwe/fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABgB5XMAAAAQHRSTlMA/f5TBLUFAgSaAgGmKTBDApFhHfkH0AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwVK3QAAAHdJREFUeNrlkjsSgCAMBcPHKEHFv/e/qSCMgdFGW3fSwBKKvAB8BTVGXvQM4Noq0E5gC0PQCZlQetUnOwWlQUkRkYY7bKnEZhJjF1yurp+lQEul4jcKmr+q5VkRzDw6nmHvha8+RpnjfMIpmhvpskbCOsMf8fMOHkIPBX6FdgddAAAAAElFTkSuQmCC"),
+}

@@ -5,15 +5,24 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
 
 ## What it does
 - Searches all your Outlook mails (inbox, sent, archives) **in seconds**, even by part of a word.
+- **☀ Today**: opens by itself the first time each day: new personal mails, who is waiting for your reply, what is due, and the numbers of the last 7 days.
 - Ready-made lists on the left:
-  - **✉ Unread**: unread in Outlook. Shown in bold; follows Outlook when you read a mail there (one way, Outlook is never changed)
-  - **🗂 Groups**: mails grouped by person, address, company, subject, month or folder, in two levels (e.g. person → month). Double-click a mail to go to it
-  - **★ Personal**: you are in To, few recipients, not a bulk/system mail (@ = your name is mentioned)
-  - **↩ Awaiting my reply**: personal mails with a question/request you have not answered
-  - **⏳ No reply yet**: your questions with no answer for 2+ days
-  - **⚑ Actions**: mails you flagged, with due date and note
-  - **📝 Mails with notes**, **🤖 AI history**, **🏷 Tags**, **💾 Saved searches**, **👤 People** (double-click a person to see the mails from them)
-  - **↺ Removed by me**: what you removed from lists, to restore it
+  - **Unread**: unread in Outlook. Shown in bold; follows Outlook when you read a mail there (one way, Outlook is never changed)
+  - **Personal** (★): you are in To, few recipients, not a bulk/system mail (@ = your name is mentioned)
+  - **Groups**: mails grouped by person, address, company, subject, month or folder, in two levels (e.g. person → month). Double-click a mail to go to it
+  - **Transmittals / docs**: mails with a document or transmittal number in the subject. The same mail received through several mailboxes is one row; replies and comments stay separate. Click a number inside any mail to see its whole history
+  - **Attachments**: files that came with your mails (Excel, PDF, Word, Zip…), by name, sender and date
+  - **Awaiting my reply**: personal mails with a question/request you have not answered
+  - **No reply yet**: your questions with no answer for 2+ days. "Follow-up" opens a ready reminder in Outlook; you press Send
+  - **Snoozed**: mails you put off (tomorrow, Monday, a date). They come back to the list on that day
+  - **Actions**: mails you flagged, with due date and note
+  - **Mails with notes**, **AI history**, **Tags**, **Saved searches**
+  - **People**: click a person for a card: what they wait for, what you wait for, recent subjects
+  - **Removed by me**: what you removed from lists, to restore it
+- **One by one**: hides the list and shows the mails in turn: open, snooze, add to actions, remove, next.
+- **Quiet**: hides system and shared-mailbox mails from All mails. Personal mails always stay visible.
+- Long signatures, disclaimers and "external mail" warnings are folded in the mail view; click to open.
+- **Backup**: your notes, tags, actions and saved searches are saved once a day (last 30 kept), to a folder you choose. Restore only adds what is missing.
 - **Quoted mails** in a thread are separated, with sender and date on top. Click to fold; long To/CC lists are shortened. Display only.
 - Right-click → **All mails on this subject**: everything received and sent on that subject, in date order.
 - Write a **note** on any mail. "Draft reply" opens it as an Outlook reply window; it **never sends**, you press Send.
@@ -43,12 +52,12 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
 | `field:word` | `from:name subject:plan attachment:pdf` | only that field |
 | `not:word` | `not:price` | in your own notes |
 
-Right-click: action, note, tag, "remove from this list", only this sender, this thread, send to AI.
+Right-click: action, note, snooze, tag, "remove from this list", filter, person card, document history, send to AI.
 
 ## Safety
 - **Changes nothing in Outlook**: no deleting, moving, marking read or sending.
-- **Sends no data over the internet itself.** "Send to AI" copies to the clipboard; "Send to desktop app" only pastes into the app you chose, after you confirm.
-- Data stays on your computer only: `%LOCALAPPDATA%\Inbox Radar`
+- **Sends no mail data over the internet itself.** Once a day it only reads the latest version number from GitHub, to tell you about updates (can be switched off under **Info**). "Send to AI" copies to the clipboard; "Send to desktop app" only pastes into the app you chose, after you confirm.
+- Data stays on your computer only: `%LOCALAPPDATA%\Inbox Radar` (backups too, unless you choose another folder)
   To remove the program, delete the exe and that folder.
 - Stores mail text only, never attachments (attachment copies made for the AI are temporary; Inbox Radar deletes them after an hour). When sending to AI you may choose to include attachment text (Word, Excel, PowerPoint, PDF), read temporarily.
 - The exe is unsigned, so Windows may show "unknown publisher" ("More info" → "Run anyway").

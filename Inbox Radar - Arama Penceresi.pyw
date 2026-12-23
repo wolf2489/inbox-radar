@@ -27,7 +27,7 @@
 # Mod:    Anlik -> arka planda Outlook'u dinler, yeni mail saniyeler icinde gelir
 #         Elle  -> arka planda hicbir sey calismaz; sadece "Simdi guncelle" ile
 
-import os, re, sys, subprocess, importlib.util, tkinter as tk
+import functools, os, re, sys, subprocess, importlib.util, tkinter as tk
 from tkinter import ttk, messagebox
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -111,12 +111,17 @@ def set_startup(on):
 class App:
     hint = staticmethod(ai.hint)          # paneller de ayni "?" isaretini kullanir
 
+    PANELS = ("today", "actions", "people", "aihist", "groups", "docs", "files")      # sagda mail listesi yerine acilan ekranlar
+    ai_closing = ai.CLOSING
+
     def __init__(self, root):
         self.root = root
         self.db = ortak.connect()
         self.db.create_function("konu_kok", 1, konu_kok, deterministic=True)
         self.db.create_function("gkey", 1, ortak.sender_key, deterministic=True)
+        self.db.create_function("sessiz", 1, functools.lru_cache(20000)(ortak.is_quiet), deterministic=True)
         self.db.create_function("kucuk", 1, lambda t: (t or "").replace("I", "ı").replace("İ", "i").casefold(), deterministic=True)
+        sys.setswitchinterval(0.0003)       # arka plan isi surerken pencere sirasini hemen alsin (yoksa her satirda 5 ms bekler)
         self.after_id = None
         self.update_proc = None
         root.title("Inbox Radar")
@@ -133,6 +138,11 @@ class App:
         self.panels = {"mail": self.mailf}
         self.last_nav = "all"
         self.build_nav(navf)
+        qf = ttk.Frame(navf); qf.pack(anchor="w", pady=(6, 0))
+        self.quiet = tk.BooleanVar(value=self.meta("quiet") == "1")
+        ttk.Checkbutton(qf, text=L("Sessiz: sistem maillerini gizle", "Quiet: hide system mails"), variable=self.quiet, command=self.quiet_changed).pack(side="left", padx=(0, 6))
+        ai.hint(qf, L("Sistem ve ortak kutu maillerini gizler (Aconex, doküman kontrol, no-reply).\n★ mailler her zaman görünür. Arama ya da filtre varken gizlemez.",
+                       "Hides system and shared-mailbox mails (Aconex, document control, no-reply).\n★ mails always stay visible. Nothing is hidden while you search or filter.")).pack(side="left")
 
         # --- ust satir: arama
         top = ttk.Frame(self.mailf, padding=(10, 10, 10, 4)); top.pack(fill="x")
@@ -206,14 +216,21 @@ class App:
                 ).pack(side="left", padx=(2, 0))
         self.btn = ttk.Button(bar, text=L("Şimdi güncelle", "Update now"), command=self.update_now)
         self.btn.pack(side="left", padx=10)
+        self.bk_btn = ttk.Button(bar, text=L("Yedek", "Backup"), command=self.backup_dialog)
+        self.bk_btn.pack(side="left", padx=(0, 10))
+        ttk.Button(bar, text=L("ⓘ Bilgi", "ⓘ Info"), command=self.info_dialog).pack(side="left", padx=(0, 10))
+        self.new_btn = tk.Label(bar, foreground="#FFFFFF", background="#2E7D32", font=("Segoe UI", 9, "bold"), padx=8, pady=3, cursor="hand2")
+        self.new_btn.bind("<Button-1>", lambda e: self.open_releases())        # yeni surum cikinca gorunur
         self.status = ttk.Label(bar, text="", foreground="#555")
         self.status.pack(side="left", padx=6)
         self.count = ttk.Label(bar, text="", font=("Segoe UI", 10, "bold"))
         self.count.pack(side="right")
 
         # --- sonuc listesi + onizleme
+        self.build_focus()
         pw = ttk.PanedWindow(self.mailf, orient="vertical"); pw.pack(fill="both", expand=True, padx=10, pady=(0, 4))
         lf = ttk.Frame(pw); pw.add(lf, weight=1)
+        self.pw, self.lf = pw, lf
         cols = ("onem", "tarih", "kimden", "konu", "etiket", "klasor")
         self.tree = ttk.Treeview(lf, columns=cols, show="headings", selectmode="extended")
         self.titles = {"onem": "★", "tarih": L("Tarih", "Date"), "kimden": L("Kimden", "From"), "konu": L("Konu", "Subject"), "etiket": L("Etiket", "Tags"), "klasor": L("Klasör", "Folder")}
@@ -241,10 +258,14 @@ class App:
         tb = ttk.Frame(rf); tb.pack(fill="x", pady=(4, 2))
         ttk.Button(tb, text=L("Outlook'ta aç", "Open in Outlook"), command=self.open_in_outlook).pack(side="left")
         ttk.Button(tb, text=L("AI'a gönder…", "Send to AI…"), command=lambda: self.open_ai("only")).pack(side="left", padx=6)
+        self.sn_btn = ttk.Button(tb, text=L("Ertele ▾", "Snooze ▾"), command=self.snooze_popup); self.sn_btn.pack(side="left", padx=(0, 6))
+        self.fu_btn = ttk.Button(tb, text=L("Takip maili…", "Follow-up…"), command=self.follow_up); self.fu_btn.pack(side="left", padx=(0, 6))
+        ttk.Button(tb, text=L("▶ Tek tek", "▶ One by one"), command=self.focus_start).pack(side="left", padx=(0, 6))
         ttk.Button(tb, text=L("📊 Excel'e aktar", "📊 Export to Excel"), command=self.export_list).pack(side="left")
         ai.hint(tb, L("Çift tık: Outlook'ta aç\nSağ tık: aksiyon, etiket, filtre, AI\nCtrl: çoklu seçim",
                       "Double-click: open in Outlook\nRight-click: action, tag, filter, AI\nCtrl: multi-select")).pack(side="left", padx=8)
         lp = ttk.PanedWindow(rf, orient="horizontal"); lp.pack(fill="both", expand=True)
+        self.tb, self.lp = tb, lp
         mf = ttk.Frame(lp); lp.add(mf, weight=3)
         nf = ttk.Frame(lp, padding=(8, 0, 0, 0)); lp.add(nf, weight=1)
         self.txt = tk.Text(mf, wrap="word", font=("Segoe UI", 10), padx=8, pady=6)
@@ -257,6 +278,14 @@ class App:
         self.txt.tag_configure("headv", foreground="#444")
         self.txt.tag_configure("more", foreground="#0563C1", underline=True)
         self.txt.tag_configure("rule", foreground="#BBB")
+        self.txt.tag_configure("doc", foreground="#0563C1")
+        self.txt.tag_bind("doc", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
+        self.txt.tag_bind("doc", "<Leave>", lambda e: self.txt.config(cursor=""))
+        self.txt.tag_bind("doc", "<ButtonRelease-1>", self.doc_click)
+        self.txt.tag_configure("tail", foreground="#888", font=("Segoe UI", 9))
+        self.txt.tag_bind("tail", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
+        self.txt.tag_bind("tail", "<Leave>", lambda e: self.txt.config(cursor=""))
+        self.txt.tag_configure("outside", foreground="#B26B00", font=("Segoe UI", 9))
         self.txt.tag_configure("sub", font=("Segoe UI", 10, "bold"), foreground="#1F4E79", spacing1=2, spacing3=2)
         self.txt.tag_bind("sub", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("sub", "<Leave>", lambda e: self.txt.config(cursor=""))
@@ -264,14 +293,14 @@ class App:
         self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
 
-        self.ActionsPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel = ajanda.make(L, ortak, self)
+        self.ActionsPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel, self.DocsPanel, self.FilesPanel, self.TodayPanel = ajanda.make(L, ortak, self)
         self.ai_watch = None
         self.iid_key = {}
         self.hidden_stores = set(self.json_meta("stores_hide"))
         self.nav_silent = "all"; self.nav.selection_set("all")
         self.count.config(text=L("Yükleniyor…", "Loading…"))
         root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.steps = [self.first_list, self.load_stores, self.refresh_nav, self.refresh_status, self.start_onem, self.clean_temp]
+        self.steps = [self.first_view, self.load_stores, self.refresh_nav, self.refresh_status, self.start_onem, self.clean_temp, self.daily_backup, self.daily_version]
         root.after(30, self.next_step)       # once pencere cizilsin, gerisi sirayla arkadan
 
     def next_step(self):
@@ -282,6 +311,18 @@ class App:
             self.root.update_idletasks()
             self.root.after(15, self.next_step)
 
+    def first_view(self):
+        """Gunun ilk acilisi: ozet; sonra hep mail listesi."""
+        if self.meta("summary_day") != self.today() and self.db.execute("select 1 from mails limit 1").fetchone():
+            self.nav.selection_set("today")
+        else:
+            self.first_list()
+
+    def refresh_today(self):
+        p = self.panels.get("today")
+        if p is not None and p.winfo_ismapped():
+            p.load()
+
     def first_list(self):
         if not self.tree.get_children():     # bu arada arama yapildiysa tekrar etme
             self.search()
@@ -291,6 +332,182 @@ class App:
             ai.clean_old_att_dirs()          # AI icin alinan ek kopyalari: 1 saatten eskiler silinir
         except Exception:
             pass
+
+    # ---------------------------------------------------------- yedek
+    def backup_dir(self):
+        return ai.load_settings().get("yedek") or os.path.join(ortak.DATA, "Cikti", "Yedek")
+
+    def daily_backup(self):
+        """Gunde bir kez; pencere gunlerce acik kalsa da saatte bir bakar."""
+        import datetime as dt
+        if self.meta("backup_at")[:10] != f"{dt.date.today():%Y-%m-%d}":
+            self.backup_now()
+        else:
+            self.show_backup()
+        self.root.after(3600 * 1000, self.daily_backup)
+
+    def backup_now(self, done=None):
+        import threading, queue, datetime as dt
+        if getattr(self, "backup_busy", False):
+            return
+        self.backup_busy = True
+        folder, local, out = self.backup_dir(), os.path.join(ortak.DATA, "Cikti", "Yedek"), queue.Queue()
+        def work():                                  # bulut klasoru yavas olabilir: pencere beklemesin
+            err = ""
+            try:
+                p = ortak.backup(folder)
+            except Exception as e:
+                err = str(e)
+                try:
+                    p = ortak.backup(local)          # klasore ulasilamadi: hic olmazsa bu bilgisayarda dursun
+                except Exception as e2:
+                    p, err = "", str(e2)
+            out.put((p, err))
+        def poll():
+            try:
+                p, err = out.get_nowait()
+            except queue.Empty:
+                self.root.after(200, poll); return
+            self.backup_busy = False
+            if p and not err:
+                self.set_meta("backup_at", f"{dt.datetime.now():%Y-%m-%d %H:%M}")
+            self.set_meta("backup_err", err)
+            self.show_backup()
+            if done:
+                done(p, err)
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(200, poll)
+
+    def show_backup(self):
+        at, err = self.meta("backup_at"), self.meta("backup_err")
+        d = f" {at[8:10]}.{at[5:7]}" if at else ""
+        self.bk_btn.config(text=L("Yedek", "Backup") + (" ⚠" if err else " ✓" + d if at else ""))
+
+    def backup_dialog(self):
+        from tkinter import filedialog
+        w = tk.Toplevel(self.root); w.title(L("Yedek", "Backup")); w.transient(self.root); w.resizable(False, False)
+        f = ttk.Frame(w, padding=14); f.pack()
+        ttk.Label(f, justify="left", text=L(
+            "Notların, etiketlerin, aksiyonların, ertelediklerin, kayıtlı aramaların\nve AI cevapların günde bir kez yedeklenir (son 30 yedek durur).\nMailler yedeklenmez, onlar Outlook'tan yeniden okunur.",
+            "Your notes, tags, actions, snoozed mails, saved searches and\nAI answers are backed up once a day (last 30 are kept).\nMails are not backed up, they can be read again from Outlook.")).pack(anchor="w")
+        info = ttk.Label(f, justify="left", foreground="#1F4E78", wraplength=520); info.pack(anchor="w", pady=10)
+        def fill():
+            err = self.meta("backup_err")
+            info.config(text=L("Klasör: ", "Folder: ") + self.backup_dir() + "\n" + L("Son yedek: ", "Last backup: ") + (self.meta("backup_at") or "-")
+                        + ((L("\n⚠ Klasöre yazılamadı, yedek bu bilgisayara alındı: ", "\n⚠ Folder not reachable, backup kept on this computer: ") + err) if err else ""))
+        def now():
+            info.config(text=L("Yedekleniyor…", "Backing up…"))
+            self.backup_now(lambda p, err: w.winfo_exists() and (fill(), None if p or err else info.config(text=L("Yedeklenecek bir şey yok", "Nothing to back up"))))
+        def change():
+            d = filedialog.askdirectory(parent=w, title=L("Yedek klasörü", "Backup folder"), mustexist=True)
+            if d:
+                s = ai.load_settings(); s["yedek"] = os.path.normpath(d); ai.save_settings(s); now()
+        def back():
+            p = filedialog.askopenfilename(parent=w, initialdir=self.backup_dir(), filetypes=[("Inbox Radar", ortak.BACKUP_NAME + "*.json")])
+            if p and messagebox.askyesno(L("Yedek", "Backup"), L("Yedekte olup burada olmayan kayıtlar eklenecek.\nŞimdiki kayıtların silinmez ve değişmez. Devam?",
+                                                              "Entries missing here will be added from the backup.\nNothing you have now is deleted or changed. Continue?"), parent=w):
+                self.restore_from(p, w)
+        b = ttk.Frame(f); b.pack(anchor="w")
+        for t, c in ((L("Şimdi yedekle", "Back up now"), now), (L("Klasörü değiştir…", "Change folder…"), change), (L("Geri yükle…", "Restore…"), back)):
+            ttk.Button(b, text=t, command=c).pack(side="left", padx=(0, 8))
+        fill()
+
+    # ---------------------------------------------------------- yeni surum uyarisi
+    def daily_version(self):
+        """Gunde bir kez GitHub'daki son surum numarasina bakar. Internet yoksa sessizce gecer; Bilgi penceresinden kapatilir."""
+        import threading, queue
+        self.show_new()
+        self.root.after(6 * 3600 * 1000, self.daily_version)
+        if self.meta("ver_off") == "1" or self.meta("ver_day") == self.today():
+            return
+        out = queue.Queue()
+        def work():
+            try:
+                out.put(ortak.latest_version())
+            except Exception:
+                out.put("")
+        def poll():
+            try:
+                tag = out.get_nowait()
+            except queue.Empty:
+                self.root.after(300, poll); return
+            if tag:
+                self.set_meta("ver_day", self.today()); self.set_meta("ver_tag", tag); self.show_new()
+        threading.Thread(target=work, daemon=True).start(); self.root.after(300, poll)
+
+    def show_new(self):
+        tag = self.meta("ver_tag")
+        if self.meta("ver_off") != "1" and ortak.newer(tag):
+            self.new_btn.config(text=L(f"⬇ Yeni sürüm çıktı: {tag}", f"⬇ New version: {tag}")); self.new_btn.pack(side="left", padx=(0, 10), before=self.status)
+        else:
+            self.new_btn.pack_forget()
+
+    def open_releases(self):
+        import webbrowser
+        webbrowser.open(ortak.RELEASES + "/latest")
+
+    # ---------------------------------------------------------- program bilgisi
+    def info_rows(self):
+        import datetime as dt
+        d = lambda s: f"{s[8:10]}.{s[5:7]}.{s[:4]}{s[10:16]}" if s else "-"
+        num = lambda n: f"{n:,}".replace(",", ".")
+        prog = sys.executable if ortak.FROZEN else max((os.path.join(ortak.BASE, f) for f in os.listdir(ortak.BASE)
+                                                        if f.startswith("Inbox Radar - ") and f.endswith((".py", ".pyw"))), key=os.path.getmtime)
+        n, a, b = self.db.execute("select count(*), min(nullif(received, '')), max(received) from mails").fetchone()
+        size = sum(os.path.getsize(ortak.DB_PATH + x) for x in ("", "-wal") if os.path.exists(ortak.DB_PATH + x))
+        err = self.meta("backup_err")
+        return [(L("Sürüm", "Version"), ortak.VERSION),
+                (L("Program dosyası", "Program file"), d(dt.datetime.fromtimestamp(os.path.getmtime(prog)).strftime("%Y-%m-%d %H:%M"))),
+                (L("Mail sayısı", "Mails"), num(n)),
+                (L("İlk / son mail", "First / last mail"), f"{d((a or '')[:10])}  –  {d(b)}"),
+                (L("Posta kutusu", "Mailboxes"), str(len(self.all_stores()))),
+                (L("Güncelleme", "Update"), (L("Anlık", "Live") if self.mode.get() == "anlik" else L("Elle", "Manual")) + L(", son: ", ", last: ") + d(self.meta("last_update"))),
+                (L("Son yedek", "Last backup"), d(self.meta("backup_at")) + ("  ⚠" if err else "")),
+                (L("Veritabanı", "Database"), f"{num(round(size / 1048576))} MB"),
+                (L("Veri klasörü", "Data folder"), os.path.dirname(ortak.DB_PATH))]
+
+    def info_dialog(self):
+        import webbrowser
+        w = tk.Toplevel(self.root); w.title(L("Program bilgisi", "Program info")); w.transient(self.root); w.resizable(False, False)
+        w.bind("<Escape>", lambda e: w.destroy())
+        f = ttk.Frame(w, padding=16); f.pack()
+        ttk.Label(f, text="Inbox Radar", font=("Segoe UI", 16, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, foreground="#555", text=L("Outlook maillerinde arama ve takip. Outlook'u sadece okur, hiçbir maili değiştirmez, silmez, göndermez.",
+                                               "Search and follow-up for Outlook mails. It only reads Outlook: never changes, deletes or sends a mail."),
+                  wraplength=560, justify="left").grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 10))
+        rows = self.info_rows(); r = 2
+        for r, (a, b) in enumerate(rows, 2):
+            ttk.Label(f, text=a, font=("Segoe UI", 10, "bold")).grid(row=r, column=0, sticky="nw", padx=(0, 16), pady=2)
+            ttk.Label(f, text=b, wraplength=430, justify="left").grid(row=r, column=1, sticky="w", pady=2)
+        ttk.Label(f, text=L("Kısayollar", "Shortcuts"), font=("Segoe UI", 10, "bold")).grid(row=r + 1, column=0, sticky="nw", pady=(10, 2))
+        ttk.Label(f, justify="left", text=L("Çift tık: Outlook'ta aç\nDel: listeden çıkar  ·  Ctrl+Z: geri al\nCtrl+Shift+S: AI'a gönder\nTek tek modunda Alt+← / Alt+→ ve Esc",
+                                            "Double-click: open in Outlook\nDel: remove from list  ·  Ctrl+Z: undo\nCtrl+Shift+S: send to AI\nOne by one: Alt+← / Alt+→ and Esc")
+                  ).grid(row=r + 1, column=1, sticky="w", pady=(10, 2))
+        chk = tk.BooleanVar(master=w, value=self.meta("ver_off") != "1"); w.chk = chk
+        def ver():
+            self.set_meta("ver_off", "" if chk.get() else "1"); self.show_new()
+        ttk.Checkbutton(f, variable=chk, command=ver, text=L("Yeni sürüm çıkınca haber ver (günde bir kez GitHub'a bakar, veri göndermez)",
+                                                             "Tell me when a new version is out (checks GitHub once a day, sends no data)")
+                        ).grid(row=r + 3, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        b = ttk.Frame(f); b.grid(row=r + 2, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        def copy():
+            self.copy("Inbox Radar\n" + "\n".join(f"{x}: {y}" for x, y in rows[:-1]))      # klasor yolunda kullanici adi var: kopyalanmaz
+        for t, c in ((L("Veri klasörünü aç", "Open data folder"), lambda: os.startfile(os.path.dirname(ortak.DB_PATH))),
+                     (L("Sürümler (GitHub)", "Releases (GitHub)"), lambda: webbrowser.open(ortak.RELEASES)),
+                     (L("Bilgileri kopyala", "Copy info"), copy), (L("Kapat", "Close"), w.destroy)):
+            ttk.Button(b, text=t, command=c).pack(side="left", padx=(0, 8))
+        self.info_win = w
+
+    def restore_from(self, path, parent=None):
+        self.save_note()
+        try:
+            n = ortak.restore(self.db, path)
+        except Exception as e:
+            messagebox.showerror(L("Yedek", "Backup"), L("Bu dosya okunamadı: ", "This file could not be read: ") + str(e), parent=parent or self.root); return
+        self.db.execute("update mails set onem='' where onem <> '' and k in (select k from onem_off)")
+        self.db.execute("update mails set onem='' where onem <> '' and gkey(sender) in (select addr from sender_off)"); self.db.commit()
+        self.search(); self.refresh_nav()
+        messagebox.showinfo(L("Yedek", "Backup"), L(f"{n} kayıt geri geldi", f"{n} entries restored"), parent=parent or self.root)
 
     # ---------------------------------------------------------- veri
     def meta(self, k, default=""):
@@ -398,28 +615,36 @@ class App:
     def onem_done(self, n):
         self.onem_busy = False
         if n:
-            self.search(); self.refresh_nav()
+            self.search(); self.refresh_nav(); self.refresh_today()
 
     # ---------------------------------------------------------- sol agac
     REPLY_DAYS, WAIT_DAYS = 30, 2      # cevap listeleri: son 30 gun; "gelmeyen" en az 2 gun once gonderilmis
 
     def build_nav(self, parent):
-        st = ttk.Style(); st.configure("Nav.Treeview", rowheight=30, font=("Segoe UI", 11))
+        big = self.root.winfo_fpixels("1i") > 120                    # yuksek cozunurluklu ekran
+        st = ttk.Style(); st.configure("Nav.Treeview", rowheight=34 if big else 28, font=("Segoe UI", 11), borderwidth=0)
+        st.layout("Nav.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        st.map("Nav.Treeview", background=[("selected", "#DCE9FB")], foreground=[("selected", "#12365E")])
+        self.icons = {k: tk.PhotoImage(data=v[1 if big else 0], master=self.root) for k, v in ajanda.ICONS.items()}
         self.nav = ttk.Treeview(parent, show="tree", selectmode="browse", style="Nav.Treeview")
-        self.nav.column("#0", width=240)
+        self.nav.column("#0", width=300 if big else 250)
+        self.nav.tag_configure("hdr", font=("Segoe UI", 9, "bold"), foreground="#8A94A3")
         self.nav.pack(fill="both", expand=True)
-        self.nav_items = [("all", L("🔍  Tüm mailler", "🔍  All mails")), ("unread", L("✉  Okunmamış", "✉  Unread")),
-                          ("onem", L("★  Bana özel", "★  Personal")), ("groups", L("🗂  Gruplar", "🗂  Groups")),
-                          ("bekleyen", L("↩  Cevap bekleyen", "↩  Awaiting my reply")),
-                          ("gelmeyen", L("⏳  Cevap gelmeyen", "⏳  No reply yet")),
-                          ("cikarilan", L("↺  Çıkardıklarım", "↺  Removed by me")),
-                          ("actions", L("⚑  Aksiyonlar", "⚑  Actions")),
-                          ("notlu", L("📝  Notlu mailler", "📝  Mails with notes")), ("aihist", L("🤖  AI geçmişi", "🤖  AI history")),
-                          ("tags", L("🏷  Etiketler", "🏷  Tags")),
-                          ("saved", L("💾  Kayıtlı aramalar", "💾  Saved searches")), ("people", L("👤  Kişiler", "👤  People")),
-                          ("stores", L("📁  Posta kutuları", "📁  Mailboxes"))]
+        self.nav_items = [("today", L("Bugün", "Today")), ("hdr:1", L("MAİLLER", "MAILS")), ("all", L("Tüm mailler", "All mails")), ("unread", L("Okunmamış", "Unread")),
+                          ("onem", L("Bana özel", "Personal")), ("groups", L("Gruplar", "Groups")),
+                          ("docs", L("Transmittal / belge", "Transmittals / docs")), ("files", L("Ekler", "Attachments")),
+                          ("hdr:2", L("TAKİP", "FOLLOW-UP")), ("bekleyen", L("Cevap bekleyen", "Awaiting my reply")),
+                          ("gelmeyen", L("Cevap gelmeyen", "No reply yet")), ("ertelenen", L("Ertelediklerim", "Snoozed")),
+                          ("actions", L("Aksiyonlar", "Actions")), ("notlu", L("Notlu mailler", "Mails with notes")),
+                          ("cikarilan", L("Çıkardıklarım", "Removed by me")),
+                          ("hdr:3", L("DİĞER", "OTHER")), ("people", L("Kişiler", "People")), ("aihist", L("AI geçmişi", "AI history")),
+                          ("saved", L("Kayıtlı aramalar", "Saved searches")), ("tags", L("Etiketler", "Tags")),
+                          ("stores", L("Posta kutuları", "Mailboxes"))]
         for key, text in self.nav_items:
-            self.nav.insert("", "end", iid=key, text=text, open=True)
+            if key.startswith("hdr:"):
+                self.nav.insert("", "end", iid=key, text=text, tags=("hdr",))
+            else:
+                self.nav.insert("", "end", iid=key, text=" " + text, image=self.icons[key], open=True)
         ai.hint(parent, L(
             f"↩ ★ maillerde soru/istek olup senin cevaplamadıkların\n⏳ senin sorduğun, {self.WAIT_DAYS}+ gündür cevap gelmeyenler\n(son {self.REPLY_DAYS} gün)",
             f"↩ ★ mails with a question/request you haven't answered\n⏳ your questions with no reply for {self.WAIT_DAYS}+ days\n(last {self.REPLY_DAYS} days)")
@@ -432,24 +657,35 @@ class App:
         import datetime as dt
         return (dt.datetime.now() - dt.timedelta(days=days)).strftime("%Y-%m-%d %H:%M")
 
+    def today(self):
+        import datetime as dt
+        return f"{dt.date.today():%Y-%m-%d}"
+
+    # ertelenen mail gunu gelene kadar listelerde gorunmez; gunu gelince (o arada cevaplanmadiysa) kesin geri gelir
+    AWAKE = "m.k not in (select k from snoozed where until > ?)"
+    DUE = (") or (coalesce(m.ben, 0) = {me} and exists (select 1 from snoozed s where s.k = m.k and s.until <= ? and not exists "
+           "(select 1 from mails r where r.kok = m.kok and r.kok <> '' and r.ben = {other} and r.received >= s.at)))")
+
     def view_where(self, view=None):
         v = view or self.view
         if v == "unread":
-            return ["m.unread = 1"], []
+            return ["m.unread = 1", self.AWAKE], [self.today()]
         if v == "onem":
-            return ["m.onem <> ''"], []
+            return ["m.onem <> ''", self.AWAKE], [self.today()]
+        if v == "ertelenen":
+            return ["m.k in (select k from snoozed where until > ?)"], [self.today()]
         if v == "bekleyen":
-            return [("m.onem <> '' and m.ask = 1 and m.ben = 0 and m.kok <> '' and m.received >= ? "
+            return [("(" + self.AWAKE + " and m.onem <> '' and m.ask = 1 and m.ben = 0 and m.kok <> '' and m.received >= ? "
                      "and m.k not in (select k from dismissed) "
                      "and not exists (select 1 from mails r where r.kok = m.kok and r.ben = 1 and r.received >= m.received) "
-                     "and m.id = (select x.id from mails x where x.kok = m.kok and x.ben = 0 order by x.received desc, x.id limit 1)")], \
-                   [self.since(self.REPLY_DAYS)]
+                     "and m.id = (select x.id from mails x where x.kok = m.kok and x.ben = 0 order by x.received desc, x.id limit 1)"
+                     + self.DUE.format(me=0, other=1))], [self.today(), self.since(self.REPLY_DAYS), self.today()]
         if v == "gelmeyen":
-            return [("m.ben = 1 and m.ask = 1 and m.kok <> '' and m.received >= ? and m.received <= ? "
+            return [("(" + self.AWAKE + " and m.ben = 1 and m.ask = 1 and m.kok <> '' and m.received >= ? and m.received <= ? "
                      "and m.k not in (select k from dismissed) "
                      "and not exists (select 1 from mails r where r.kok = m.kok and r.ben = 0 and r.received > m.received) "
-                     "and m.id = (select x.id from mails x where x.kok = m.kok and x.ben = 1 order by x.received desc, x.id limit 1)")], \
-                   [self.since(self.REPLY_DAYS), self.since(self.WAIT_DAYS)]
+                     "and m.id = (select x.id from mails x where x.kok = m.kok and x.ben = 1 order by x.received desc, x.id limit 1)"
+                     + self.DUE.format(me=1, other=0))], [self.today(), self.since(self.REPLY_DAYS), self.since(self.WAIT_DAYS), self.today()]
         if v == "notlu":
             return ["m.k in (select k from notes where text <> '')"], []
         if v == "cikarilan":
@@ -463,7 +699,7 @@ class App:
     def count_view(self, view):
         w, a = self.view_where(view)
         try:
-            return self.db.execute("select count(*) from mails m where " + " and ".join(w), a).fetchone()[0]
+            return self.db.execute("select count(*) from mails m where " + " and ".join(f"({c})" for c in w), a).fetchone()[0]
         except Exception:
             return 0
 
@@ -472,11 +708,11 @@ class App:
             return
         labels = dict(self.nav_items)
         cnt = {"unread": self.count_view("unread"), "bekleyen": self.count_view("bekleyen"), "gelmeyen": self.count_view("gelmeyen"),
-               "notlu": self.count_view("notlu"), "cikarilan": self.count_view("cikarilan"),
+               "notlu": self.count_view("notlu"), "ertelenen": self.count_view("ertelenen"), "cikarilan": self.count_view("cikarilan"),
                "actions": self.db.execute("select count(*) from actions where done=0").fetchone()[0],
                "aihist": self.db.execute("select count(*) from ai_log").fetchone()[0]}
         for k, n in cnt.items():
-            self.nav.item(k, text=labels[k] + (f"  ({n})" if n else ""))
+            self.nav.item(k, text=" " + labels[k] + (f"  ({n})" if n else ""))
         sel = self.nav.selection()
         for parent, rows, pre in (("tags", self.db.execute("select tag, count(*) from tags group by tag order by tag collate nocase").fetchall(), "tag:"),
                                   ("saved", [(r[0], None) for r in self.db.execute("select name from saved order by name collate nocase")], "saved:")):
@@ -504,6 +740,10 @@ class App:
             silent, self.nav_silent = self.nav_silent, False
             if silent == key:
                 return
+        if not key.startswith("hdr:"):
+            self.focus_end()
+        if key.startswith("hdr:"):               # bolum basligi: secilmez
+            self.select_nav(self.last_nav); return
         if key in ("tags", "saved"):
             if not self.nav.get_children(key):
                 self.count.config(text=L("Sağ tık → Etiket ile maillere etiket ekle" if key == "tags" else "Arama satırındaki 💾 ile aramayı kaydet",
@@ -511,8 +751,11 @@ class App:
             return
         if key == "stores":
             self.store_dialog(); self.select_nav(self.last_nav); return
+        if getattr(self, "saved_on", False) and not key.startswith("saved:") and key not in self.PANELS:
+            self.saved_on = False
+            self.clear_inputs(); self.x = {}; self.update_xbar()      # kayitli aramadan cikinca filtreleri de gitsin
         self.last_nav = key
-        if key in ("actions", "people", "aihist", "groups"):
+        if key in self.PANELS:
             self.show_panel(key); return
         if key.startswith("saved:"):
             self.show_panel("mail"); self.apply_saved(key[6:]); return
@@ -527,16 +770,16 @@ class App:
             self.save_note()
         if name not in self.panels:
             cls = {"actions": self.ActionsPanel, "people": self.PeoplePanel, "aihist": self.AIPanel,
-                   "groups": self.GroupsPanel}[name]
+                   "groups": self.GroupsPanel, "docs": self.DocsPanel, "files": self.FilesPanel, "today": self.TodayPanel}[name]
             self.panels[name] = cls(self.right)
         for k, p in self.panels.items():
             if k != name:
                 p.pack_forget()
         self.panels[name].pack(fill="both", expand=True)
         p = self.panels[name]
-        if name in ("actions", "aihist"):
+        if name in ("actions", "aihist", "today"):
             p.load()
-        elif name in ("people", "groups") and not p.loaded:
+        elif name in ("people", "groups", "docs", "files") and not p.loaded:
             self.root.after(50, p.load)
 
     def nav_menu(self, ev):
@@ -564,13 +807,15 @@ class App:
         tags = dict(self.db.execute("select k, group_concat(tag, ', ') from tags group by k").fetchall())
         noted = {r[0] for r in self.db.execute("select k from notes where text <> ''")}
         unread = {r[0] for r in self.db.execute("select k from mails where unread = 1")}
-        return self.act_keys(), noted, tags, unread
+        return self.act_keys(), noted, tags, unread, dict(self.db.execute("select k, until from snoozed").fetchall())
 
     def decor(self, k, onem, sets):
-        acts, noted, tags, unread = sets
+        acts, noted, tags, unread, snz = sets
+        u = snz.get(k, "")
+        when = "" if not u else L("🕒 günü geldi", "🕒 due") if u <= self.today() else f"🕒 {u[8:10]}.{u[5:7]}"
         mark = onem + (" ⚑" if k in acts else "") + (" 📝" if k in noted else "")
         row_tags = (["star"] if "★" in onem else ["at"] if "@" in onem else []) + (["act"] if k in acts else []) + (["unread"] if k in unread else [])
-        return mark.strip(), row_tags, tags.get(k, "")
+        return mark.strip(), row_tags, "  ".join(x for x in (when, tags.get(k, "")) if x)
 
     def mark_rows(self):
         sets = self.decor_sets()
@@ -609,9 +854,157 @@ class App:
         self.count.config(text=L(f"{len(keys)} mail aksiyon listesine eklendi", f"{len(keys)} mail(s) added to actions") if add
                           else L("Aksiyon listesinden kaldırıldı", "Removed from actions"))
 
+    # ---------------------------------------------------------- tek tek modu: liste gizlenir, mailler sirayla gelir
+    def build_focus(self):
+        self.focus_on = False
+        f = self.fbar = ttk.Frame(self.mailf, padding=(10, 4, 10, 6))
+        self.f_lab = ttk.Label(f, font=("Segoe UI", 12, "bold"), foreground="#12365E"); self.f_lab.pack(side="left", padx=(0, 14))
+        ttk.Button(f, text=L("← Önceki", "← Previous"), command=lambda: self.focus_go(-1)).pack(side="left")
+        ttk.Button(f, text=L("Sıradaki →", "Next →"), command=lambda: self.focus_go(1)).pack(side="left", padx=(6, 18))
+        ttk.Button(f, text=L("Outlook'ta aç", "Open in Outlook"), command=self.open_in_outlook).pack(side="left")
+        self.f_sn = ttk.Button(f, text=L("🕒 Ertele ▾", "🕒 Snooze ▾"), command=lambda: self.snooze_popup(self.f_sn)); self.f_sn.pack(side="left", padx=6)
+        ttk.Button(f, text=L("⚑ Aksiyona ekle", "⚑ Add to actions"), command=lambda: self.add_actions()).pack(side="left")
+        self.f_rm = ttk.Button(f, text=L("✕ Listeden çıkar", "✕ Remove from list"), command=self.remove_from_view); self.f_rm.pack(side="left", padx=6)
+        ttk.Button(f, text=L("Bitir (Esc)", "Finish (Esc)"), command=self.focus_end).pack(side="right")
+        self.root.bind("<Escape>", lambda e: self.focus_end())
+        self.root.bind("<Alt-Right>", lambda e: self.focus_on and self.focus_go(1)); self.root.bind("<Alt-Left>", lambda e: self.focus_on and self.focus_go(-1))
+
+    def focus_start(self):
+        kids = self.tree.get_children()
+        if self.focus_on or not kids:
+            if not kids:
+                self.count.config(text=L("Bu listede mail yok 🎉", "No mails in this list 🎉"))
+            return
+        self.focus_on = True
+        self.pw.forget(self.lf); self.tb.pack_forget(); self.fbar.pack(fill="x", before=self.pw)
+        self.f_rm.config(state="normal" if self.remove_label() and self.view != "ertelenen" else "disabled")
+        cur = self.tree.selection()
+        self.focus_show(kids.index(cur[0]) if len(cur) == 1 and self.view not in ("bekleyen", "gelmeyen") else 0)
+
+    def focus_show(self, i):
+        kids = self.tree.get_children()
+        if i >= len(kids):
+            self.focus_end(); self.count.config(text=L("Liste bitti 🎉", "You reached the end 🎉")); return
+        i = max(0, i); self.focus_i = i
+        self.tree.selection_set(kids[i]); self.tree.focus(kids[i]); self.tree.see(kids[i])
+        self.f_lab.config(text=f"{i + 1} / {len(kids)}")
+
+    def focus_go(self, step):
+        kids, cur = self.tree.get_children(), self.tree.selection()
+        self.focus_show((kids.index(cur[0]) if cur else self.focus_i) + step)
+
+    def focus_after(self):
+        """Ertelendi / cikarildi: listeden dusen mailin yerine siradaki gelir."""
+        if self.focus_on:
+            self.focus_show(self.focus_i)
+
+    def focus_end(self):
+        if self.focus_on:
+            self.focus_on = False
+            self.fbar.pack_forget(); self.tb.pack(fill="x", pady=(4, 2), before=self.lp); self.pw.insert(0, self.lf, weight=1)
+            cur = self.tree.selection()
+            if cur:
+                self.root.after_idle(lambda: self.tree.exists(cur[0]) and self.tree.see(cur[0]))
+
+    # ---------------------------------------------------------- takip maili
+    _TR_WORDS = {"merhaba", "merhabalar", "selam", "bey", "hanim", "rica", "lutfen", "lütfen", "icin", "için", "ile", "bir", "bu", "olarak", "ederim", "saygilarimla", "tesekkurler", "teşekkürler"}
+
+    def follow_up_text(self, k):
+        rec, subj, body = self.db.execute("select received, subject, body from mails where k=?", (k,)).fetchone()
+        d = f"{rec[8:10]}.{rec[5:7]}.{rec[:4]}"
+        words = set(re.findall(r"\w+", ortak.norm(ortak.own_text(body) or subj)))
+        if len(words & self._TR_WORDS) >= 2:
+            return f"Merhaba,\n\n{d} tarihli aşağıdaki mailimle ilgili dönüşünüzü rica ederim.\n\nTeşekkürler."
+        return f"Hello,\n\nI would like to kindly follow up on my email below, sent on {d}.\nCould you please let me know the current status?\n\nThank you."
+
+    def follow_up(self):
+        """Kendi mailime hatirlatma: hazir metinle Outlook'ta 'tumunu yanitla' penceresi acar. Gondermez."""
+        keys = self.sel_keys()
+        if len(keys) == 1 and self.is_mine(keys[0]):
+            self.open_reply(keys[0], self.follow_up_text(keys[0]), True)
+        else:
+            self.count.config(text=L("Takip maili için kendi gönderdiğin bir maili seç (⏳ Cevap gelmeyen)", "Select one mail you sent (⏳ No reply yet) for a follow-up"))
+
+    def is_mine(self, k):
+        return bool(self.db.execute("select 1 from mails where k=? and ben=1", (k,)).fetchone())
+
+    def open_card(self, sender):
+        self.select_nav("people"); self.last_nav = "people"
+        if "people" not in self.panels:
+            self.panels["people"] = self.PeoplePanel(self.right)
+        p = self.panels["people"]
+        if not p.loaded:
+            p.load()
+        self.show_panel("people"); p.open_card(sender)
+
+    # ---------------------------------------------------------- ertele
+    def snooze_menu(self, parent):
+        import datetime as dt
+        t = dt.date.today(); m = tk.Menu(parent, tearoff=0); seen = set()
+        for lab, d in ((L("Yarın", "Tomorrow"), t + dt.timedelta(days=1)), (L("Pazartesi", "Monday"), t + dt.timedelta(days=7 - t.weekday())),
+                       (L("1 hafta sonra", "In 1 week"), t + dt.timedelta(days=7)), (L("1 ay sonra", "In 1 month"), t + dt.timedelta(days=30))):
+            if d not in seen:
+                seen.add(d); m.add_command(label=f"{lab}  ({d:%d.%m})", command=lambda d=d: self.snooze(f"{d:%Y-%m-%d}"))
+        m.add_command(label=L("Tarih seç…", "Pick a date…"), command=self.snooze_date)
+        keys = self.sel_keys()
+        if keys and self.db.execute(f"select 1 from snoozed where k in ({','.join('?' * len(keys))})", keys).fetchone():
+            m.add_separator(); m.add_command(label=L("↺ Ertelemeyi kaldır", "↺ Cancel snooze"), command=self.unsnooze)
+        return m
+
+    def snooze_popup(self, btn=None):
+        btn = btn or self.sn_btn
+        if self.sel_keys():
+            m = self.snooze_menu(self.root)
+            m.tk_popup(btn.winfo_rootx(), btn.winfo_rooty() + btn.winfo_height())
+
+    def snooze_date(self):
+        from tkinter import simpledialog
+        s = simpledialog.askstring(L("Ertele", "Snooze"), L("Hangi gün geri gelsin? (gg.aa.yyyy)", "Which day should it come back? (dd.mm.yyyy)"), parent=self.root)
+        if not s:
+            return
+        d = self.parse_day(s)
+        if not d or d <= self.today():
+            messagebox.showinfo("Inbox Radar", L("Bugünden sonraki bir tarihi 24.12.2026 gibi yaz", "Write a date after today like 24.12.2026")); return
+        self.snooze(d)
+
+    @staticmethod
+    def parse_day(s):
+        import datetime as dt
+        for f in ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                return dt.datetime.strptime(s.strip(), f).strftime("%Y-%m-%d")
+            except ValueError:
+                pass
+        return ""
+
+    def snooze(self, until):
+        import datetime as dt
+        keys = self.sel_keys()
+        if not keys:
+            return
+        now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.db.executemany("insert or replace into snoozed values (?, ?, ?)", [(k, until, now) for k in keys])
+        self.db.executemany("delete from dismissed where k=?", [(k,) for k in keys]); self.db.commit()
+        self.last_dismissed, self.last_snoozed = [], keys
+        self.search(); self.refresh_nav()
+        if self.view in ("bekleyen", "gelmeyen", "onem", "unread"):
+            self.focus_after()
+        elif self.focus_on:
+            self.focus_go(1)
+        d = f"{until[8:10]}.{until[5:7]}"
+        self.count.config(text=L(f"{len(keys)} mail {d} gününe ertelendi  ·  Ctrl+Z: geri al", f"{len(keys)} mail(s) snoozed until {d}  ·  Ctrl+Z: undo"))
+
+    def unsnooze(self, keys=None):
+        keys = keys if keys is not None else self.sel_keys()
+        self.db.executemany("delete from snoozed where k=?", [(k,) for k in keys]); self.db.commit()
+        self.last_snoozed = []
+        self.search(); self.refresh_nav()
+        self.count.config(text=L(f"{len(keys)} mailin ertelemesi kaldırıldı", f"Snooze cancelled for {len(keys)} mail(s)"))
+
     def dismiss(self):
         import datetime as dt
         keys = self.sel_keys()
+        self.db.executemany("delete from snoozed where k=?", [(k,) for k in keys]); self.last_snoozed = []
         now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         self.db.executemany("insert or ignore into dismissed values (?, ?)", [(k, now) for k in keys]); self.db.commit()
         self.last_dismissed = keys
@@ -663,6 +1056,8 @@ class App:
             return L("✕ Bu listeden çıkar (notu sil)", "✕ Remove from this list (delete note)")
         if v.startswith("tag:"):
             return L(f"✕ Bu listeden çıkar (“{v[4:]}” etiketini kaldır)", f"✕ Remove from this list (untag “{v[4:]}”)")
+        if v == "ertelenen":
+            return L("↺ Ertelemeyi kaldır (şimdi geri gelsin)", "↺ Cancel snooze (bring back now)")
         if v == "cikarilan":
             return L("↺ Geri getir (çıkardığım listeye dönsün)", "↺ Restore (back to its list)")
         return ""
@@ -674,10 +1069,13 @@ class App:
         v, keys = self.view, self.sel_keys()
         if not keys:
             return
+        self.root.after_idle(self.focus_after)
         if v == "onem":
             self.onem_off()
         elif v in ("bekleyen", "gelmeyen"):
             self.dismiss()
+        elif v == "ertelenen":
+            self.unsnooze(keys)
         elif v == "notlu":
             if messagebox.askyesno("Inbox Radar", L(f"{len(keys)} mailin notu silinsin mi?", f"Delete the note of {len(keys)} mail(s)?")):
                 self.note_dirty = False
@@ -707,7 +1105,9 @@ class App:
     def undo_key(self, e=None):
         if isinstance(self.root.focus_get(), (tk.Text, tk.Entry, ttk.Entry)):
             return                                  # yazi kutusunda Ctrl+Z normal geri alma
-        if getattr(self, "last_dismissed", None):
+        if getattr(self, "last_snoozed", None):
+            self.unsnooze(self.last_snoozed)
+        elif getattr(self, "last_dismissed", None):
             self.undismiss(self.last_dismissed)
 
     # ---------------------------------------------------------- notlar
@@ -785,8 +1185,10 @@ class App:
         self.save_note()
         if not self.note_k:
             return
-        text = self.note_txt.get("1.0", "end").strip()
-        r = self.db.execute("select entry_id, store_id from mails where k=?", (self.note_k,)).fetchone()
+        self.open_reply(self.note_k, self.note_txt.get("1.0", "end").strip(), reply_all)
+
+    def open_reply(self, k, text, reply_all):
+        r = self.db.execute("select entry_id, store_id from mails where k=?", (k,)).fetchone()
         try:
             import win32com.client, html
             it = win32com.client.GetActiveObject("Outlook.Application").GetNamespace("MAPI").GetItemFromID(r[0], r[1])
@@ -841,11 +1243,22 @@ class App:
     def save_search(self):
         import json
         from tkinter import simpledialog
-        n = simpledialog.askstring(L("Aramayı kaydet", "Save search"), L("Ad:", "Name:"), parent=self.root)
+        x = dict(self.x)                                  # sag tikla eklenen filtreler (sadece / haric / yazisma / kisi)
+        snd = self.sender_map.get(self.f_sender.get())     # Gonderen kutusu
+        if snd is not None:
+            x["sender"] = snd
+        texts = (self.q, self.f_from, self.f_to, self.f_subj, self.f_d1, self.f_d2)
+        if not x and self.view == "all" and not any(v.get().strip() for v in texts):
+            messagebox.showinfo("Inbox Radar", L("Kaydedilecek bir arama ya da filtre yok.", "There is no search or filter to save.")); return
+        cur = self.last_nav[6:] if self.last_nav.startswith("saved:") else ""
+        n = simpledialog.askstring(L("Aramayı kaydet", "Save search"), L("Ad:", "Name:"), parent=self.root, initialvalue=cur)
         if not n or not n.strip():
             return
+        if n.strip() != cur and self.db.execute("select 1 from saved where name=?", (n.strip(),)).fetchone() and not messagebox.askyesno(
+                "Inbox Radar", L(f"“{n.strip()}” zaten var. Üzerine yazılsın mı?", f"“{n.strip()}” already exists. Overwrite it?")):
+            return
         data = {"q": self.q.get(), "from": self.f_from.get(), "to": self.f_to.get(), "subj": self.f_subj.get(),
-                "preset": PRESET_KEY.get(self.f_preset.get(), "all"), "d1": self.f_d1.get(), "d2": self.f_d2.get(), "view": self.view}
+                "preset": PRESET_KEY.get(self.f_preset.get(), "all"), "d1": self.f_d1.get(), "d2": self.f_d2.get(), "view": self.view, "x": x}
         self.db.execute("insert or replace into saved values (?, ?)", (n.strip(), json.dumps(data, ensure_ascii=False))); self.db.commit()
         self.refresh_nav()
         self.count.config(text=L(f"“{n.strip()}” kaydedildi (solda 💾 altında)", f"“{n.strip()}” saved (left, under 💾)"))
@@ -856,11 +1269,15 @@ class App:
         if not r:
             return
         d = json.loads(r[0])
-        self.x = {}; self.update_xbar()
+        self.saved_on = True
+        self.x = d.get("x") or {}; self.update_xbar()
+        self.f_sender.set(ALL)                             # onceki aramanin gondereni kalmasin
         self.view = d.get("view") or "all"
         for var, key in ((self.q, "q"), (self.f_from, "from"), (self.f_to, "to"), (self.f_subj, "subj"), (self.f_d1, "d1"), (self.f_d2, "d2")):
             var.set(d.get(key, ""))
         self.f_preset.set(PRESET_LABEL.get(d.get("preset", "all"), ALL))
+        if d.get("preset") in ("today", "7", "30", "91", "year", "lastyear"):
+            self.preset_changed()                          # "Son 7 gun" kaydedildigi gune degil, bugune gore
         if self.after_id:
             self.root.after_cancel(self.after_id); self.after_id = None
         self.search()
@@ -874,7 +1291,7 @@ class App:
         return names[0] if names else ""
 
     def to_mail_view(self):
-        self.view = "all"; self.select_nav("all"); self.last_nav = "all"; self.show_panel("mail")
+        self.focus_end(); self.view = "all"; self.select_nav("all"); self.last_nav = "all"; self.show_panel("mail")
 
     def clear_inputs(self):
         for v in (self.q, self.f_from, self.f_subj, self.f_to, self.f_d1, self.f_d2):
@@ -968,6 +1385,17 @@ class App:
             return f"{y:04d}-{mo:02d}-31 23:59" if end else f"{y:04d}-{mo:02d}-01 00:00"
         return f"{y:04d}-{mo:02d}-{d:02d} 23:59" if end else f"{y:04d}-{mo:02d}-{d:02d} 00:00"
 
+    def quiet_changed(self):
+        self.set_meta("quiet", "1" if self.quiet.get() else ""); self.search()
+
+    def open_history(self, num):
+        """Bu numaranin gectigi butun mailler, eskiden yeniye."""
+        self.select_nav("docs"); self.last_nav = "docs"
+        if "docs" not in self.panels:
+            self.panels["docs"] = self.DocsPanel(self.right)
+        self.panels["docs"].loaded = True        # genel liste yerine dogrudan bu numara yuklensin
+        self.show_panel("docs"); self.panels["docs"].set_number(num)
+
     def clear_filters(self):
         for v in (self.f_from, self.f_subj, self.f_to, self.f_d1, self.f_d2):
             v.set("")
@@ -1035,57 +1463,72 @@ class App:
         if lab:
             m.add_command(label=lab + (f" ({nsel})" if nsel > 1 else "") + "   Del", command=self.remove_from_view)
             m.add_separator()
-        m.add_command(label=L(f"Sadece {name} kişisinden gelenler", f"Only from {name}"), command=lambda: self.f_only_sender(sender))
-        m.add_command(label=L(f"{name} kişisini hariç tut", f"Exclude {name}"), command=lambda: self.f_not_sender(sender))
-        m.add_command(label=L(f"{name} ile tüm yazışmalar (gelen + giden)", f"All mails with {name} (in + out)"), command=lambda: self.f_person(sender))
-        m.add_separator()
-        m.add_command(label=L("🗂 Bu konudaki tüm yazışmalar…", "🗂 All mails on this subject…"), command=lambda: self.open_topic(subj))
-        m.add_command(label=L("Sadece bu yazışma: ", "Only this thread: ") + (konu_kok(subj)[:60] or "-"), command=lambda: self.f_thread(subj))
-        m.add_command(label=L(f"O günün mailleri ({day})", f"Mails of that day ({day})"), command=lambda: self.f_day(day))
-        m.add_separator()
-        m.add_command(label=L("AI'a gönder: ", "Send to AI: ") + ai.SCOPES()["only"] + "…", command=lambda: self.open_ai("only"))
-        m.add_command(label=L("AI'a gönder: ", "Send to AI: ") + ai.SCOPES()["chain"] + "…", command=lambda: self.open_ai("chain"))
-        m.add_command(label=L("AI'a gönder: ", "Send to AI: ") + ai.SCOPES()["thread"] + "…", command=lambda: self.open_ai("thread"))
-        m.add_command(label=L(f"AI'a gönder: seçili {nsel} mail…", f"Send to AI: {nsel} selected mail(s)…"), command=lambda: self.open_ai("sel"))
-        m.add_separator()
+        def sub(label):
+            s = tk.Menu(m, tearoff=0); m.add_cascade(label=label, menu=s); return s
+        # sik kullanilanlar ustte tek tikla
         k = self.db.execute("select k from mails where id=?", (int(iid),)).fetchone()[0]
+        n = f" ({nsel})" if nsel > 1 else ""
+        m.add_command(label=L("Outlook'ta aç", "Open in Outlook"), command=self.open_in_outlook)
         if k in self.act_keys():
-            m.add_command(label=L("✓ Aksiyon listesinden kaldır", "✓ Remove from actions"), command=lambda: self.add_actions(False))
+            m.add_command(label=L("✓ Aksiyonlardan kaldır", "✓ Remove from actions") + n, command=lambda: self.add_actions(False))
         else:
-            m.add_command(label=L(f"⚑ Aksiyon listesine ekle ({nsel} mail)", f"⚑ Add to actions ({nsel} mail)"), command=self.add_actions)
+            m.add_command(label=L("⚑ Aksiyona ekle", "⚑ Add to actions") + n, command=self.add_actions)
         m.add_command(label=L("📝 Not yaz", "📝 Write note"), command=lambda: self.note_txt.focus_set())
+        m.add_cascade(label=L("🕒 Ertele", "🕒 Snooze") + n, menu=self.snooze_menu(m))
+        # etiket
         keys = self.sel_keys()
         have = {r[0] for r in self.db.execute(f"select tag from tags where k in ({','.join('?' * len(keys))}) group by tag",
                                               keys).fetchall()} if keys else set()
-        tm = tk.Menu(m, tearoff=0)
+        tm = sub(L("🏷 Etiket", "🏷 Tag") + n)
         for t in self.all_tags():
             tm.add_command(label=("✓ " if t in have else "    ") + t, command=lambda t=t, on=(t not in have): self.tag_toggle(t, on))
         if self.all_tags():
             tm.add_separator()
         tm.add_command(label=L("+ Yeni etiket…", "+ New tag…"), command=self.new_tag)
-        m.add_cascade(label=L("🏷 Etiket", "🏷 Tag"), menu=tm)
-        if self.view in ("bekleyen", "gelmeyen"):
-            m.add_command(label=L("✓ Cevap gerekmiyor (listeden çıkar)", "✓ No reply needed (remove)"), command=self.dismiss)
-        if self.view == "cikarilan":
-            m.add_command(label=L("↺ Geri getir (listeye dönsün)", "↺ Restore (back to the list)"), command=self.undismiss)
+        if self.is_mine(k):
+            m.add_command(label=L("✉ Takip maili hazırla", "✉ Prepare follow-up mail"), command=self.follow_up)
+        m.add_separator()
+        # filtre
+        fm = sub(L("🔍 Filtrele", "🔍 Filter"))
+        fm.add_command(label=L("Sadece: ", "Only: ") + name[:40], command=lambda: self.f_only_sender(sender))
+        fm.add_command(label=L("Hariç tut: ", "Exclude: ") + name[:40], command=lambda: self.f_not_sender(sender))
+        fm.add_command(label=L("Gelen + giden: ", "In + out: ") + name[:40], command=lambda: self.f_person(sender))
+        fm.add_separator()
+        fm.add_command(label=L("Bu yazışma", "This thread"), command=lambda: self.f_thread(subj))
+        fm.add_command(label=L(f"Bu gün ({day})", f"This day ({day})"), command=lambda: self.f_day(day))
+        for num in list(dict.fromkeys(x[0].upper() for x in ortak.NUM.finditer(subj or "")))[:3]:
+            fm.add_command(label=L("Belge geçmişi: ", "Document history: ") + num, command=lambda num=num: self.open_history(num))
+        fm.add_command(label=L("Bu konu, Gruplar'da…", "This subject, in Groups…"), command=lambda: self.open_topic(subj))
+        if not self.is_mine(k):
+            m.add_command(label=L("👤 Kişi kartı", "👤 Person card"), command=lambda: self.open_card(sender))
+        # AI
+        am = sub(L("🤖 AI'a gönder", "🤖 Send to AI"))
+        for sc in ("only", "chain", "thread"):
+            am.add_command(label=ai.SCOPES()[sc] + "…", command=lambda sc=sc: self.open_ai(sc))
+        if nsel > 1:
+            am.add_command(label=L(f"Seçili {nsel} mail…", f"{nsel} selected mails…"), command=lambda: self.open_ai("sel"))
+        # bana ozel
         onem_v, snd = self.db.execute("select coalesce(onem,''), sender from mails where k=?", (k,)).fetchone()
         nm = plain_name(snd)[:40]
         off_k = self.db.execute("select 1 from onem_off where k=?", (k,)).fetchone()
         off_s = self.db.execute("select 1 from sender_off where addr=?", (ortak.sender_key(snd),)).fetchone()
+        opts = []
         if onem_v:
-            m.add_command(label=L("☆ Bana özel değil (bu mail)", "☆ Not personal (this mail)"), command=self.onem_off)
+            opts.append((L("☆ Bu mail özel değil", "☆ This mail is not personal"), self.onem_off))
         if off_k:
-            m.add_command(label=L("★ Tekrar bana özel say (bu mail)", "★ Count as personal again (this mail)"), command=self.onem_on)
+            opts.append((L("★ Bu maili tekrar özel say", "★ Count this mail as personal again"), self.onem_on))
         if off_s:
-            m.add_command(label=L(f"★ {nm}: tekrar bana özel say", f"★ {nm}: count as personal again"),
-                          command=lambda: self.onem_on(snd))
+            opts.append((L("★ Tekrar özel say: ", "★ Personal again: ") + nm, lambda: self.onem_on(snd)))
         elif snd and not self.db.execute("select 1 from mails where k=? and ben=1", (k,)).fetchone():
-            m.add_command(label=L(f"☆ {nm}: hiçbir maili bana özel değil", f"☆ {nm}: never personal"),
-                          command=lambda: self.onem_off(snd))
-        m.add_separator()
-        m.add_command(label=L("Outlook'ta aç", "Open in Outlook"), command=self.open_in_outlook)
-        m.add_command(label=L("Gönderenin adresini kopyala", "Copy sender address"), command=lambda: self.copy(ortak.smtp_of(sender) or sender))
-        m.add_command(label=L("Konuyu kopyala", "Copy subject"), command=lambda: self.copy(subj))
+            opts.append((L("☆ Hiçbir maili özel değil: ", "☆ Never personal: ") + nm, lambda: self.onem_off(snd)))
+        if opts:
+            om = sub(L("★ Bana özel", "★ Personal"))
+            for lab, cmd in opts:
+                om.add_command(label=lab, command=cmd)
+        cm = sub(L("📋 Kopyala", "📋 Copy"))
+        cm.add_command(label=L("Gönderenin adresi", "Sender address"), command=lambda: self.copy(ortak.smtp_of(sender) or sender))
+        cm.add_command(label=L("Konu", "Subject"), command=lambda: self.copy(subj))
+        self.last_menu = m
         try:
             m.tk_popup(ev.x_root, ev.y_root)
         finally:
@@ -1277,6 +1720,9 @@ class App:
             where.append("m.received <= ?"); args.append(d2)
         xw, xa = self.extra_where()
         where += xw; args += xa
+        hush = self.quiet.get() and self.view in ("all", "unread") and not (self.q.get().strip() or fts or d1 or d2 or self.x)
+        if hush:
+            where.append("(m.onem <> '' or coalesce(m.ben, 0) = 1 or not sessiz(m.sender))")
         if fts:
             base = "from mails m join (select rowid from mails_fts where mails_fts match ?) f on f.rowid = m.id"
             args = [fts] + args
@@ -1305,7 +1751,7 @@ class App:
         if snd is not None:
             where.append("m.sender = ?"); args.append(snd)
         vw, va = self.view_where()
-        where += vw; args += va
+        where += [f"({c})" for c in vw]; args += va
         w = (" where " + " and ".join(where)) if where else ""
         try:
             total = self.db.execute(f"select count(*) {base}{w}", args).fetchone()[0]
@@ -1326,10 +1772,13 @@ class App:
             self.iid_key[str(r[0])] = r[6]
         shown = L(f" (ilk {LIMIT})", f" (first {LIMIT})") if total > LIMIT else ""
         skipped = (L("  · atlandı (3 harften kısa): ", "  · skipped (under 3 letters): ") + ", ".join(short)) if short else ""
-        self.count.config(text=f"{total:,}".replace(",", ".") + L(" sonuç", " results") + shown + skipped)
+        self.count.config(text=f"{total:,}".replace(",", ".") + L(" sonuç", " results") + shown + skipped
+                          + (L("  ·  sessiz: sistem mailleri gizli", "  ·  quiet: system mails hidden") if hush else ""))
         kids = self.tree.get_children()
         if prev and self.tree.exists(prev[0]):
             self.tree.selection_set(prev[0])
+            if self.focus_on:                    # tek tek bakarken yeni mail geldi: sira kaymasin
+                self.focus_i = kids.index(prev[0]); self.f_lab.config(text=f"{self.focus_i + 1} / {len(kids)}")
         elif kids:
             self.tree.selection_set(kids[0])
         else:
@@ -1345,6 +1794,7 @@ class App:
         if not r:
             return
         self.load_note(r[9]); self.shown_k = r[9]
+        self.fu_btn.config(state="normal" if self.is_mine(r[9]) else "disabled")
         if getattr(self, "shown_iid", None) != iid:
             self.shown_iid, self.open_lists, self.closed = iid, set(), set()     # yeni mail: listeler yine katli
         query = " ".join((self.q.get(), self.f_from.get(), self.f_subj.get(), self.f_to.get()))
@@ -1365,6 +1815,13 @@ class App:
             self.txt.insert("end", L(f"+{len(parts) - 5} kişi daha ▸", f"+{len(parts) - 5} more ▸"), ("more", "more_" + key))
             self.txt.tag_bind("more_" + key, "<Button-1>", lambda e: self.reshow(self.open_lists.add, key))
             self.txt.insert("end", "\n")
+        def fold(tail, n):
+            """Katlanan imza/gizlilik yazisi: tiklayinca acilir."""
+            if tail:
+                c = sum(1 for l in tail.splitlines() if l.strip())
+                self.txt.insert("end", L(f"··· imza ve gizlilik notu ({c} satır) ▸", f"··· signature and disclaimer ({c} lines) ▸"), ("tail", f"tail_{n}"))
+                self.txt.tag_bind(f"tail_{n}", "<Button-1>", lambda e: self.reshow(self.open_lists.add, f"tail{n}"))
+                self.txt.insert("end", "\n")
         line(L("Konu", "Subject"), r[4], bold=True)
         line(L("Kimden", "From"), r[1], bold=True)
         people(L("Kime", "To"), r[2], "to")
@@ -1382,12 +1839,20 @@ class App:
             self.txt.insert("end", "\n")
         self.txt.insert("end", "─" * 90 + "\n")
         for n, (head, text) in enumerate(ortak.split_thread(r[8])):
+            text, outside = ortak.cut_banner(text)   # sirketin ekledigi uzun uyari yerine kisa isaret
+            text = ortak.tidy_blank(text)            # Outlook duz yaziya cevirirken bos satirlari katliyor
+            mark = L("⚠ Dış mail", "⚠ External mail")
+            text, tail = ortak.fold_tail(text, ai.CLOSING, ai.QHEAD)
+            if tail and (f"tail{n}" in self.open_lists or (rx and rx.search(tail))):
+                text, tail = text + "\n" + tail, ""
             if head is None:
-                self.txt.insert("end", text + "\n"); continue
+                if outside:
+                    self.txt.insert("end", mark + "\n\n", "outside")
+                self.txt.insert("end", text + "\n"); fold(tail, n); continue
             val = {k: re.sub(r"\s*<mailto:[^>]*>\s*", "", v) for k, _, v in head}
             shut = n in self.closed
             self.txt.insert("end", "─" * 90 + "\n", "rule")
-            self.txt.insert("end", f"{'▸' if shut else '▾'} {val['from']}  ·  {val['date']}\n", ("sub", f"sub_{n}"))
+            self.txt.insert("end", f"{'▸' if shut else '▾'} {val['from']}  ·  {val['date']}{'  ·  ' + mark if outside else ''}\n", ("sub", f"sub_{n}"))
             self.txt.tag_bind(f"sub_{n}", "<Button-1>",
                               lambda e, n=n: self.reshow(self.closed.symmetric_difference_update, {n}))
             if shut:
@@ -1397,7 +1862,12 @@ class App:
                     people(lab, val[k], f"{k}{n}")
                 elif k not in ("from", "date"):
                     line(lab, v)
-            self.txt.insert("end", text + "\n")
+            self.txt.insert("end", text + "\n"); fold(tail, n)
+        # belge/transmittal numaralari tiklanabilir: gecmisi acar
+        for ln, l in enumerate(self.txt.get("1.0", "end").splitlines()[:3000], 1):
+            for mt in ortak.NUM.finditer(l):
+                if l[max(0, mt.start() - 1):mt.start()] not in ("/", "=", "%", "@", "&", "\\"):
+                    self.txt.tag_add("doc", f"{ln}.{mt.start()}", f"{ln}.{mt.end()}")
         if rx:
             text = self.txt.get("1.0", "end")
             first = None
@@ -1407,6 +1877,13 @@ class App:
                 first = first or a
             if first:
                 self.txt.see(first)
+
+    def doc_click(self, e):
+        if self.txt.tag_ranges("sel"):                # yazi seciyordu, tiklama degil
+            return
+        r = self.txt.tag_prevrange("doc", self.txt.index(f"@{e.x},{e.y}") + "+1c")
+        if r:
+            self.open_history(self.txt.get(*r).upper())
 
     def reshow(self, change, arg):
         """Katla/ac tiklamasi: maili yeniden yazar, kaydirma yeri degismez."""
@@ -1490,7 +1967,7 @@ class App:
         seen = (n, self.meta("dates_fixed", ""), self.meta("sent_folders", ""), self.meta("full_done", ""))
         if not once and getattr(self, "last_n", None) not in (None, seen):
             self.load_stores(); self.search()   # yeni mail geldi: listeyi tazele
-            self.start_onem(); self.refresh_nav()
+            self.start_onem(); self.refresh_nav(); self.refresh_today()
         self.last_n = seen
         rev = self.meta("unread_rev", "")
         if not once and getattr(self, "last_rev", rev) != rev:      # Outlook'ta okundu/okunmadi degisti
