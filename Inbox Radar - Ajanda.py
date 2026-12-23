@@ -1217,11 +1217,247 @@ def make(L, ortak, app):
                 x = d - dt.timedelta(days=i); c = per.get(x.isoformat(), 0)
                 t.insert("end", f"{nm[x.weekday()]} {x:%d.%m}\t"); t.insert("end", "█" * (round(24 * c / hi) if hi else 0), ("bar",)); t.insert("end", f" {c}\n")
 
-    return ActionsPanel, PeoplePanel, AIPanel, GroupsPanel, DocsPanel, FilesPanel, TodayPanel
+    # ======================================================== YAZISMALAR
+    class LettersPanel(ttk.Frame):
+        """Mektup, resmi e-posta, transmittal, TQ...: hangi yazi hangisine cevap. Bir konu = ust yazi + altinda cevaplari."""
+        KINDS = {"letter": L("Mektup", "Letter"), "email": L("Resmi e-posta", "Official e-mail"), "transmit": L("Transmittal", "Transmittal"),
+                 "tq": "TQ", "rfi": "RFI", "ncr": "NCR", "mom": L("Tutanak (MOM)", "Minutes (MOM)"), "gc": L("Genel yazışma", "General corr."),
+                 "te": L("Belge transmittalı", "Doc. transmittal")}
+
+        def __init__(self, master):
+            super().__init__(master, padding=(10, 10, 10, 6))
+            panel_title(self, L("Yazışmalar", "Correspondence"), L(
+                "Hangi yazı hangisine cevap: mail konusundaki ve metindeki numaralardan bulunur.\n\ncevap = karşı taraf bu yazıya cevap vermiş\ndevamı = aynı taraf kendi yazısını sürdürmüş\nilgili = metinde sadece anılmış, cevap olmayabilir\n\n"
+                "“Cevabı bulunamadı” kesin cevapsız demek değildir: cevap sana gelmemiş ya da numara sadece PDF'te yazıyor olabilir.\n\nÇift tık: maile git. Sağ tık: diğer işlemler.",
+                "Which letter answers which: found from the numbers in the subject and text of the mails.\n\nreply = the other side answered this letter\nfollow-up = the same side continued its own letter\nrelated = only mentioned in the text, may not be a reply\n\n"
+                "“No reply found” does not prove there is none: it may not have reached you, or the number may only be in the PDF.\n\nDouble-click: go to the mail. Right-click: more."))
+            every = L("Tümü", "All"); self.every = every
+            b1 = ttk.Frame(self); b1.pack(fill="x", pady=(0, 4)); b2 = ttk.Frame(self); b2.pack(fill="x", pady=(0, 6))
+            def combo(bar, label, vals, width, first):
+                v = tk.StringVar(value=first); ttk.Label(bar, text=label).pack(side="left")
+                c = ttk.Combobox(bar, textvariable=v, values=vals, state="readonly", width=width); c.pack(side="left", padx=(4, 10))
+                c.bind("<<ComboboxSelected>>", lambda e: self.fill()); return v, c
+            ttk.Label(b1, text=L("Ara:", "Search:")).pack(side="left")
+            self.q = tk.StringVar(); self.q_after = None; self.q.trace_add("write", lambda *a: self.typed())
+            ttk.Entry(b1, textvariable=self.q, width=28).pack(side="left", padx=(4, 10))
+            self.kind, self.kcb = combo(b1, L("Tür:", "Type:"), [every], 24, every)
+            self.states = {every: "", L("Cevabı bulunamayanlar", "No reply found"): "open", L("Son günü geçmiş, cevabı bulunamayan", "Past due, no reply found"): "due",
+                           L("Birbirine bağlı olanlar", "Linked ones"): "chain"}
+            self.state, self.scb = combo(b1, L("Durum:", "Status:"), list(self.states), 32, every)
+            self.side, self.pcb = combo(b2, L("Yazan taraf:", "Written by:"), [every], 10, every)
+            self.per = {L("Son 30 gün", "Last 30 days"): 30, L("Son 90 gün", "Last 90 days"): 90, L("Son 1 yıl", "Last year"): 365, L("Tüm zamanlar", "All time"): 0}
+            self.per_v, _ = combo(b2, L("Dönem:", "Period:"), list(self.per), 13, L("Son 90 gün", "Last 90 days"))
+            ttk.Button(b2, text="↻", width=3, command=self.load).pack(side="left")
+            ttk.Button(b2, text=L("Hepsini aç", "Expand all"), command=lambda: self.expand(True)).pack(side="left", padx=(8, 0))
+            ttk.Button(b2, text=L("Kapat", "Collapse"), command=lambda: self.expand(False)).pack(side="left", padx=(4, 0))
+            ttk.Button(b2, text=L("Excel'e aktar", "Export to Excel"), command=self.export).pack(side="left", padx=8)
+            self.info = ttk.Label(self, foreground="#555"); self.info.pack(side="bottom", anchor="w", pady=(4, 0))
+            tf = ttk.Frame(self); tf.pack(fill="both", expand=True)
+            self.heads = {"#0": L("Yazı", "Letter"), "date": L("Tarih", "Date"), "last": L("Son hareket", "Last activity"), "side": L("Kimden → kime", "From → to"), "kind": L("Tür", "Type"),
+                          "state": L("Durum", "Status"), "title": L("Konu", "Subject")}
+            self.t = ttk.Treeview(tf, columns=("date", "last", "side", "kind", "state", "title"), selectmode="browse")
+            for c, w in (("#0", 295), ("date", 95), ("last", 105), ("side", 135), ("kind", 125), ("state", 195), ("title", 260)):
+                self.t.heading(c, text=self.heads[c]); self.t.column(c, width=w, minwidth=60, anchor="w", stretch=c == "title")
+            sb = ttk.Scrollbar(tf, orient="vertical", command=self.t.yview); self.t.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y"); self.t.pack(side="left", fill="both", expand=True)
+            self.t.tag_configure("late", foreground="#C62828"); self.t.tag_configure("ok", foreground="#2E7D32")
+            self.t.tag_configure("other", foreground="#888")
+            self.t.bind("<Double-1>", self.go); self.t.bind("<Return>", lambda e: self.go()); self.t.bind("<Button-3>", self.menu)
+            self.it, self.rows, self.loaded, self.job, self.stale = {}, [], False, 0, False
+
+        def typed(self):
+            if self.q_after:
+                self.after_cancel(self.q_after)
+            self.q_after = self.after(250, self.fill)
+
+        def load(self):
+            """Okuma arka planda. Ilk sefer butun numarali mailler okunur, sonra sadece yeniler."""
+            import threading, queue
+            self.loaded, self.stale = True, False; self.job += 1
+            job, out, hid = self.job, queue.Queue(), set(getattr(app, "hidden_stores", None) or ())
+            stop = lambda: self.job != job
+            self.info.config(text=L("Yükleniyor…", "Loading…"))
+            def work():
+                try:
+                    db = ortak.connect()
+                    try:
+                        if not ortak.let_read(db, lambda a, b: out.put(("p", a, b)), stop):
+                            return
+                        js = dict(db.execute("select k, j from letters where j <> ''"))
+                        rows = [(k, r, s, js[k]) for r, s, k, st in db.execute("select received, sender, k, store from mails indexed by ix_mails_liste order by received")
+                                if k in js and st not in hid]
+                    finally:
+                        db.close()
+                    out.put(("ok", ortak.let_build(rows)))
+                except Exception as e:
+                    out.put(("err", str(e)))
+            def poll():
+                if stop() or not self.winfo_exists():
+                    return
+                try:
+                    while True:
+                        m = out.get_nowait()
+                        if m[0] == "p":
+                            self.info.config(text=L(f"İlk hazırlık: {m[1]} / {m[2]} mail okundu…", f"First preparation: {m[1]} / {m[2]} mails read…")); continue
+                        if m[0] == "err":
+                            self.info.config(text=L("Okunamadı: ", "Could not read: ") + m[1])
+                        else:
+                            self.it = m[1]; self.fill()
+                        return
+                except queue.Empty:
+                    self.after(80, poll)
+            threading.Thread(target=work, daemon=True).start(); self.after(30, poll)
+
+        def overdue(self, e):
+            return bool(e["due"]) and not e["answered"] and e["due"] < f"{dt.date.today():%Y-%m-%d}"
+
+        def is_open(self, e):
+            """Karsi tarafin cevabi beklenen, zinciri baslatan yazi (tutanaklar ve cevaplar haric)."""
+            return not e["answered"] and e["how"] != "reply" and e["kind"] not in ("mom", "te")
+
+        def threads(self):
+            """Donus: [(ust yazi, uyanlar)], en son hareket eden konu ustte."""
+            it, q = self.it, ortak.norm(self.q.get().strip()).split()
+            kind = next((k for k, v in self.KINDS.items() if v == self.kind.get().rsplit(" (", 1)[0]), "")
+            state, side = self.states[self.state.get()], self.side.get(); side = "" if side == self.every else side
+            days = self.per[self.per_v.get()]; since = f"{dt.date.today() - dt.timedelta(days=days):%Y-%m-%d}" if days else ""
+            self.counts, self.lasts, res = {}, {}, []
+            for r in (e for e in it.values() if not e["up"]):
+                fam, st = [], [r]
+                while st:
+                    e = st.pop(); fam.append(e); st += [it[x] for x in e["kids"]]
+                last = self.lasts[r["id"]] = max(e["date"] for e in fam)
+                if last < since or (len(fam) == 1 and (r["kind"] == "te" or state == "chain")):
+                    continue
+                hit = set()
+                for e in fam:
+                    if side and e["from"] != side or state == "open" and not self.is_open(e) or state == "due" and not self.overdue(e):
+                        continue
+                    if q:
+                        t = ortak.norm(" ".join(e["nums"]) + " " + e["title"])
+                        if not all(w in t for w in q):
+                            continue
+                    self.counts[e["kind"]] = self.counts.get(e["kind"], 0) + 1
+                    if not kind or e["kind"] == kind:
+                        hit.add(e["id"])
+                if hit:
+                    res.append((last, r, hit))
+            res.sort(key=lambda x: x[0], reverse=True)
+            return [(r, h) for _, r, h in res]
+
+        def status(self, e):
+            f = lambda d: f"{d[8:10]}.{d[5:7]}.{d[:4]}"
+            if e["answered"]:
+                return "✓ " + L("cevap: ", "reply: ") + f(min(self.it[x]["date"] for x in e["kids"] if self.it[x]["how"] == "reply")), "ok"
+            if e["due"]:
+                return ("⏰ " if self.overdue(e) else "") + L("son gün ", "due ") + f(e["due"]), "late" if self.overdue(e) else ""
+            return (L("cevabı bulunamadı", "no reply found") if self.is_open(e) else ""), ""
+
+        def values(self, e):
+            f = lambda d: f"{d[8:10]}.{d[5:7]}.{d[:4]}"
+            return (f(e["date"]), f(self.lasts[e["id"]]) if e["kids"] and e["id"] in self.lasts else "", (e["from"] or "?") + (" → " + e["to"] if e["to"] else ""), self.KINDS[e["kind"]], self.status(e)[0], e["title"])
+
+        def label(self, e):
+            how = {"reply": L("cevap", "reply"), "next": L("devamı", "follow-up"), "ref": L("ilgili", "related")}.get(e["how"], "")
+            return (f"↳ {how}  " if how else "") + self.short(e["nums"])
+
+        def short(self, ns):
+            """Ilk numara tam, digerleri kisa: AB-LETTER-000012 · L-0034"""
+            ns = sorted(ns, key=lambda n: bool(ortak._PARTY.match(n)))
+            rest = ["-".join(n.rsplit("-", 2)[-2:]) if ortak._PARTY.match(n) else n for n in ns[1:]]
+            rest = [n for n in rest if "-" in n and not n.startswith("TRANSMIT")]
+            rest.sort(key=len)
+            return " · ".join(ns[:1] + rest[:1]) + (f"  +{len(ns) - 2}" if len(ns) > 2 else "")
+
+        MAX = 1500
+
+        def fill(self):
+            self.q_after = None
+            sel = self.t.selection(); opened = {i for i in self.t.get_children() if self.t.item(i, "open")}
+            old = {r["id"] for r, _ in self.rows}
+            self.pcb["values"] = [self.every] + sorted({e["from"] for e in self.it.values() if e["from"] and e["kind"] != "te"})
+            self.rows = self.threads(); cur = self.kind.get().rsplit(" (", 1)[0]
+            vals = [self.every] + [f"{v} ({self.counts[k]})" for k, v in self.KINDS.items() if self.counts.get(k)]
+            self.kcb["values"] = vals
+            if cur != self.every:
+                self.kind.set(next((v for v in vals[1:] if v.rsplit(" (", 1)[0] == cur), f"{cur} (0)"))
+            self.t.delete(*self.t.get_children())
+            narrowed = bool(self.q.get().strip()) or self.state.get() != self.every or self.side.get() != self.every or cur != self.every
+            def add(e, parent, hit):
+                tag = "other" if e["id"] not in hit else self.status(e)[1]
+                op = (e["id"] in opened) if e["id"] in old and not narrowed else narrowed and len(hit) < 40 and hit != {e["id"]}
+                self.t.insert(parent, "end", iid=e["id"], text=self.label(e), values=self.values(e), tags=(tag,) if tag else (), open=op or bool(parent))
+                for x in e["kids"]:
+                    add(self.it[x], e["id"], hit)
+            for r, hit in self.rows[:self.MAX]:
+                add(r, "", hit)
+            if sel and self.t.exists(sel[0]):
+                self.t.selection_set(sel[0]); self.t.see(sel[0])
+            n = sum(len(h) for _, h in self.rows); links = sum(1 for r, _ in self.rows if r["kids"])
+            t = L(f"{len(self.rows)} konu  ·  {n} yazı  ·  {links} konuda bağlı yazı var", f"{len(self.rows)} topics  ·  {n} letters  ·  {links} topics with linked letters")
+            if len(self.rows) > self.MAX:
+                t += L(f"  ·  en yeni {self.MAX} konu gösteriliyor", f"  ·  newest {self.MAX} topics shown")
+            self.info.config(text=t)
+
+        def show_number(self, num):
+            """Baska ekrandan: bu numaranin zinciri."""
+            self.kind.set(self.every); self.state.set(self.every); self.side.set(self.every); self.per_v.set(list(self.per)[-1]); self.q.set(num)
+            if not self.loaded or self.stale:
+                self.load()
+
+        def expand(self, on):
+            def go(i):
+                self.t.item(i, open=on)
+                for c in self.t.get_children(i):
+                    go(c)
+            for i in self.t.get_children():
+                go(i)
+
+        def go(self, e=None):
+            iid = self.t.identify_row(e.y) if e else (self.t.selection() or ("",))[0]
+            if iid in self.it:
+                app.reveal_mail(self.main_mail(self.it[iid])); return "break"
+
+        def main_mail(self, e):
+            """Yazinin kendisi: insandan gelen ilk mail; yoksa ilk bildirim."""
+            return next((k for k, _, s in e["mails"] if not ortak.AUTO_SENDER.search(s)), e["mails"][0][0])
+
+        def menu(self, ev):
+            iid = self.t.identify_row(ev.y)
+            if iid not in self.it:
+                return
+            self.t.selection_set(iid); e = self.it[iid]; m = tk.Menu(self, tearoff=0); self.last_menu = m
+            m.add_command(label=L("Maile git", "Go to the mail"), command=lambda: app.reveal_mail(self.main_mail(e)))
+            for n in e["nums"][:3]:
+                m.add_command(label=L("Bütün mailleri: ", "All its mails: ") + n, command=lambda n=n: app.open_history(n))
+            rel = [q for q in e["refs"] if q != e["up"] and q in self.it]
+            if rel:
+                s = tk.Menu(m, tearoff=0); m.add_cascade(label=L("Andığı diğer yazılar", "Other letters it mentions"), menu=s)
+                for q in rel[:15]:
+                    s.add_command(label=f"{' / '.join(self.it[q]['nums'][:2])}  {self.it[q]['title'][:50]}", command=lambda q=q: app.reveal_mail(self.main_mail(self.it[q])))
+            m.add_separator()
+            m.add_command(label=L("Numarayı kopyala", "Copy number"), command=lambda: app.copy(" / ".join(e["nums"])))
+            m.tk_popup(ev.x_root, ev.y_root)
+
+        def export(self):
+            out = []
+            def add(e, lv, no):
+                up = self.it.get(e["up"]) if e["up"] else None
+                out.append([no, "    " * lv + " / ".join(e["nums"])] + list(self.values(e)) + [self.label(e).split("  ")[0].strip("↳ ") if up else "", " / ".join(up["nums"]) if up else ""])
+                for x in e["kids"]:
+                    add(self.it[x], lv + 1, no)
+            for i, (r, _) in enumerate(self.rows, 1):
+                add(r, 0, i)
+            export_excel(self, L, L("Yazışmalar", "Correspondence"), [L("Konu no", "Topic no"), self.heads["#0"], self.heads["date"], self.heads["last"], self.heads["side"], self.heads["kind"],
+                                                                         self.heads["state"], self.heads["title"], L("Bağ", "Link"), L("Bağlı olduğu yazı", "Linked to")], out, app.me_name())
+
+    return ActionsPanel, PeoplePanel, AIPanel, GroupsPanel, DocsPanel, FilesPanel, TodayPanel, LettersPanel
 
 
 # Sol menu simgeleri: kendi cizimimiz, PNG (base64). Boylar: 18 px ve 26 px (yuksek cozunurluklu ekran)
 ICONS = {
+    "letters": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAAOlYYqbN0Af38xdev///8NlISrxvQycd0A//8BjH7///8dYtoNk4QEj4Avbt0NkoMQkoQOkoNBrpkQopESlYstbuIPjn/Q3vgAqqpAgvVVVf8vcN4wcOI/f/8yppMzd91Vqv8wb+BHtKMub94pa9zl/90vatUkbdoA/wAAv794oOmHr/MAqlWduvWY2MKa1Mm4zvOq///D1/gAjY0/f78Af/8AfW8AAP8ALTwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQ/hSLAAAAQHRSTlMA/P0C/gO7/f0B+i79hv5MNU18+/8aSDL/A/8DipEE/w8Dqf++jDwrBwEEd0AD/JP/sgPCCQQCOQERAAAAAAAAj8jNrgAAAK1JREFUeNp1kNcOgzAMRZ3GbiHsUWbp3nuP//+xpgEheOh5ie7RdSQbAHhFyuEv+sHvVrhQ9byQlYTsvimVxWr6oCvlNxRdqaFsYYuPjFQPilEQBEvDUM5VnXPSU9yI5IexxcQs6SjMbCcHtxCH4nQ0NQUupEq5x15Gz9RUDQdScXA9aKsfD7pkiCgNRuWanID2kTNHLFbwbl5gPUUHhnWkSS5D4Tzz9p0AxvL5AhB5CmhOrqo1AAAAAElFTkSuQmCC",
+        "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEXZ6fYvbt4dZeEamYs5cuVOnexYj+11n+lVVarh7fyq//8NkIIAAP8AiHkNkX+s3dAwcuX//78A/wAAf78AVVUAeWwAAAAOlYYubt0Af38wdOgNk4Qycd4cYtoNkoQA//////8Ai3wOlYUubt0/f78ubd2eufYRlIWz4dP///8NkoIAqqr///+oxPwtbNXk7f/1+v8Af/////8PpZQvcN1VVf8PlYVbtqp/f/+dwP2qqv+MzMOJrez///9/v79+rf8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEGssyAAAAQHRSTlPnZf/+BAWe/wNWAyUBnzr/owQBBANcAP7+Avu5/PzPAQL+k6cE3v9m/jBVA5P/Lv7/AkX/bAMY8gL/A/+/oAj/3M7nCwAAAP1JREFUeNqtktlWwjAQhgOIqKiAy7QZlrZJUbtBZUdR3/+tnKQlXQ7c8Z2TXOTLfzKZhMFZGI0o4iXKyjmbciAcFoiN2coiCK0Sy8nGecoVh4lVIQRuzqqp94sr99d13ZryFNarjpBjL0Z5294HweKfOA7IFffyvtPkTZEk+z0jp7rxKCjYaqWd5vgIHuCGzqKCBKW2c3tkwNFAd55zUg+LuV2A0+dMgVgKCNKK8nM1FODUUpkC6FKtAauoXa6ozC+I/5qIqAViA9qZUl3bwe21lNJGivRXtJkVD36v5wZFpPk2R+789foKZqT8dk1plJPgn1K0OlvB50mllxX/YRNDhcLd3WIAAAAASUVORK5CYII="),
     "today": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAADoogDrpADooQD//wD/fwD+tgD/AADrpADXmgD4qADqowB/fwCqqgD/vwD/mQDaowDijQDUfwC/fwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC2kmTGAAAAQHRSTlMAtfqLAQL/AcoKBnMCAwQFDgkGBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAnQblwQAAAJhJREFUeNp1UFEWgyAMSyhVCoq63f+uK4jTjy0fvDaleWmAjhm2+3NjgYJE9uKLGBESchztvCZBfZO6QdLatjXKJOfUi6jt1wIRLWQxEfTdVQ3gFMJEYMt5qBdnnCunvjExM3TQSBqyUzaodLT5r0Wo1iGfgHqbeDUTh5vQf1bbQZuS1a6Dun5GCu34Rzi5haPPcDy93a4IP+R2BFfEJUv3AAAAAElFTkSuQmCC",
         "iVBORw0KGgoAAAANSUhEUgAAABoAAAAaCAMAAACelLz8AAAA/1BMVEUAAADspQD/fwD2qADrowD//wDjnQDrpADnoQDqowDUmgDoogDpowD9sQB/fwDumwD/vwD/wQD3sAC/fwCqqgC/vwDjnADenQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABphdpAAAAQHRSTlMA+gILKgEn1YxDDrdu/wIMBP+JBQMEQTcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsmBXHwAAAO5JREFUeNqNUtlyAyEME9jmWvZINm3//09rCAQ2nelET2BjS1gGPoGkEEjeg4cFLNgYwqan4/LAPlM7RA8vbOC7A7UqIbg7l2JFQrh5h4fsy7KLwPlb0GDtJc6vhonqhdis3ontPM6sEeCcGYircYOPkCLcYhTaOSZQF2dLOZsGLhQy5H8dvqd8oleY6Cm8I5ZITQe9LcgjlVFYw/8pMDFdG+7MPPENGTRkWFX/Jl4xf/mn1vnv+ct9UGfMOZ6XQfXxVh/knMfbTJFNTSF5zKY0KwVUNNjZysYn2GtqXoC2Nlur+rM25QGFkOSjvfwFLvwHkORFWSYAAAAASUVORK5CYII="),
     "all": ("iVBORw0KGgoAAAANSUhEUgAAABIAAAASCAMAAABhEH5lAAAA/1BMVEUAAAAzefM/f78AAP8ta9UA//8vcOFVVf8Af/8ubt0ubtwvceMAf38ub90ubdwvcNsqdtsubt0saeYwcuMubt4xcOEvcN8vb90vcN8xd+w4hP8ucOAzmf8ubOAAVVUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACNxliHAAAAQHRSTlMA/gQBFAHSAwKtK68Cy/kpFFkNWZ0UpGP/Yv+YBSEDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAqvzaxQAAAKNJREFUeNpVkFkSxCAIRAHXuESzz37/Yw6RykxC+SEPulEAOBSRJ1Lwj+NuzmSKMU6fHzNqjIg3RFshCfLU4RqWsmLWvnkQDNi12owDZw11GNTL6FS45JoOcr8ow0PGPsuAvaskrbR/H10Xr0QysWacwxKeiEXs+S3VIvb7sVqUbElTtHEL+cwktN2Zl1+SM85RY8GcFsIabR8bwJXV+3hFsokv52QFpSLz97YAAAAASUVORK5CYII=",

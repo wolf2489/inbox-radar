@@ -111,7 +111,7 @@ def set_startup(on):
 class App:
     hint = staticmethod(ai.hint)          # paneller de ayni "?" isaretini kullanir
 
-    PANELS = ("today", "actions", "people", "aihist", "groups", "docs", "files")      # sagda mail listesi yerine acilan ekranlar
+    PANELS = ("today", "actions", "people", "aihist", "groups", "docs", "files", "letters")      # sagda mail listesi yerine acilan ekranlar
     ai_closing = ai.CLOSING
 
     def __init__(self, root):
@@ -164,7 +164,7 @@ class App:
         ttk.Label(top, text=L("Dil:", "Language:")).pack(side="right", padx=(14, 4))
 
         # --- filtre satiri (Excel filtresi gibi)
-        flt = ttk.Frame(self.mailf, padding=(10, 0, 10, 6)); flt.pack(fill="x")
+        flt = ttk.Frame(self.mailf, padding=(10, 0, 10, 4)); flt.pack(fill="x")
         ttk.Label(flt, text=L("Filtre ▸  Kimden:", "Filter ▸  From:")).pack(side="left")
         self.f_from = tk.StringVar(); self.f_subj = tk.StringVar(); self.f_to = tk.StringVar()
         ttk.Entry(flt, textvariable=self.f_from, width=16).pack(side="left", padx=(4, 10))
@@ -174,6 +174,7 @@ class App:
         ttk.Entry(flt, textvariable=self.f_subj, width=20).pack(side="left", padx=(4, 10))
         for v in (self.f_from, self.f_subj, self.f_to):
             v.trace_add("write", lambda *a: self.schedule())
+        flt = ttk.Frame(self.mailf, padding=(10, 0, 10, 6)); flt.pack(fill="x")      # ikinci satir: tek satira sigmiyordu
         ttk.Label(flt, text=L("Tarih:", "Date:")).pack(side="left")
         self.f_preset = tk.StringVar(value=ALL)
         pc = ttk.Combobox(flt, textvariable=self.f_preset, state="readonly", width=12,
@@ -221,10 +222,10 @@ class App:
         ttk.Button(bar, text=L("ⓘ Bilgi", "ⓘ Info"), command=self.info_dialog).pack(side="left", padx=(0, 10))
         self.new_btn = tk.Label(bar, foreground="#FFFFFF", background="#2E7D32", font=("Segoe UI", 9, "bold"), padx=8, pady=3, cursor="hand2")
         self.new_btn.bind("<Button-1>", lambda e: self.open_releases())        # yeni surum cikinca gorunur
-        self.status = ttk.Label(bar, text="", foreground="#555")
-        self.status.pack(side="left", padx=6)
         self.count = ttk.Label(bar, text="", font=("Segoe UI", 10, "bold"))
         self.count.pack(side="right")
+        self.status = ttk.Label(bar, text="", foreground="#555")
+        self.status.pack(side="left", padx=6)
 
         # --- sonuc listesi + onizleme
         self.build_focus()
@@ -293,7 +294,7 @@ class App:
         self.txt.tag_bind("more", "<Enter>", lambda e: self.txt.config(cursor="hand2"))
         self.txt.tag_bind("more", "<Leave>", lambda e: self.txt.config(cursor=""))
 
-        self.ActionsPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel, self.DocsPanel, self.FilesPanel, self.TodayPanel = ajanda.make(L, ortak, self)
+        self.ActionsPanel, self.PeoplePanel, self.AIPanel, self.GroupsPanel, self.DocsPanel, self.FilesPanel, self.TodayPanel, self.LettersPanel = ajanda.make(L, ortak, self)
         self.ai_watch = None
         self.iid_key = {}
         self.hidden_stores = set(self.json_meta("stores_hide"))
@@ -319,6 +320,8 @@ class App:
             self.first_list()
 
     def refresh_today(self):
+        if "letters" in self.panels:
+            self.panels["letters"].stale = True          # bir sonraki acilista yeni mailler de okunsun
         p = self.panels.get("today")
         if p is not None and p.winfo_ismapped():
             p.load()
@@ -457,6 +460,7 @@ class App:
         size = sum(os.path.getsize(ortak.DB_PATH + x) for x in ("", "-wal") if os.path.exists(ortak.DB_PATH + x))
         err = self.meta("backup_err")
         return [(L("Sürüm", "Version"), ortak.VERSION),
+                (L("Geliştiren", "Author"), ortak.AUTHOR),
                 (L("Program dosyası", "Program file"), d(dt.datetime.fromtimestamp(os.path.getmtime(prog)).strftime("%Y-%m-%d %H:%M"))),
                 (L("Mail sayısı", "Mails"), num(n)),
                 (L("İlk / son mail", "First / last mail"), f"{d((a or '')[:10])}  –  {d(b)}"),
@@ -633,7 +637,7 @@ class App:
         self.nav_items = [("today", L("Bugün", "Today")), ("hdr:1", L("MAİLLER", "MAILS")), ("all", L("Tüm mailler", "All mails")), ("unread", L("Okunmamış", "Unread")),
                           ("onem", L("Bana özel", "Personal")), ("groups", L("Gruplar", "Groups")),
                           ("docs", L("Transmittal / belge", "Transmittals / docs")), ("files", L("Ekler", "Attachments")),
-                          ("hdr:2", L("TAKİP", "FOLLOW-UP")), ("bekleyen", L("Cevap bekleyen", "Awaiting my reply")),
+                          ("hdr:2", L("TAKİP", "FOLLOW-UP")), ("letters", L("Yazışmalar", "Correspondence")), ("bekleyen", L("Cevap bekleyen", "Awaiting my reply")),
                           ("gelmeyen", L("Cevap gelmeyen", "No reply yet")), ("ertelenen", L("Ertelediklerim", "Snoozed")),
                           ("actions", L("Aksiyonlar", "Actions")), ("notlu", L("Notlu mailler", "Mails with notes")),
                           ("cikarilan", L("Çıkardıklarım", "Removed by me")),
@@ -770,7 +774,7 @@ class App:
             self.save_note()
         if name not in self.panels:
             cls = {"actions": self.ActionsPanel, "people": self.PeoplePanel, "aihist": self.AIPanel,
-                   "groups": self.GroupsPanel, "docs": self.DocsPanel, "files": self.FilesPanel, "today": self.TodayPanel}[name]
+                   "groups": self.GroupsPanel, "docs": self.DocsPanel, "files": self.FilesPanel, "today": self.TodayPanel, "letters": self.LettersPanel}[name]
             self.panels[name] = cls(self.right)
         for k, p in self.panels.items():
             if k != name:
@@ -779,7 +783,7 @@ class App:
         p = self.panels[name]
         if name in ("actions", "aihist", "today"):
             p.load()
-        elif name in ("people", "groups", "docs", "files") and not p.loaded:
+        elif name in ("people", "groups", "docs", "files", "letters") and (not p.loaded or getattr(p, "stale", False)):
             self.root.after(50, p.load)
 
     def nav_menu(self, ev):
@@ -1396,6 +1400,13 @@ class App:
         self.panels["docs"].loaded = True        # genel liste yerine dogrudan bu numara yuklensin
         self.show_panel("docs"); self.panels["docs"].set_number(num)
 
+    def open_chain(self, num):
+        """Bu yazinin zinciri: neye cevap, ona kim cevap vermis."""
+        self.select_nav("letters"); self.last_nav = "letters"
+        if "letters" not in self.panels:
+            self.panels["letters"] = self.LettersPanel(self.right)
+        self.panels["letters"].show_number(num); self.show_panel("letters")
+
     def clear_filters(self):
         for v in (self.f_from, self.f_subj, self.f_to, self.f_d1, self.f_d2):
             v.set("")
@@ -1498,6 +1509,8 @@ class App:
         fm.add_command(label=L(f"Bu gün ({day})", f"This day ({day})"), command=lambda: self.f_day(day))
         for num in list(dict.fromkeys(x[0].upper() for x in ortak.NUM.finditer(subj or "")))[:3]:
             fm.add_command(label=L("Belge geçmişi: ", "Document history: ") + num, command=lambda num=num: self.open_history(num))
+            if ortak.let_kind(num):
+                fm.add_command(label=L("Yazışma zinciri: ", "Correspondence chain: ") + num, command=lambda num=num: self.open_chain(num))
         fm.add_command(label=L("Bu konu, Gruplar'da…", "This subject, in Groups…"), command=lambda: self.open_topic(subj))
         if not self.is_mine(k):
             m.add_command(label=L("👤 Kişi kartı", "👤 Person card"), command=lambda: self.open_card(sender))

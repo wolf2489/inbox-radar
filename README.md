@@ -12,6 +12,7 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
   - **Groups**: mails grouped by person, address, company, subject, month or folder, in two levels (e.g. person → month). Double-click a mail to go to it
   - **Transmittals / docs**: mails with a document or transmittal number in the subject. The same mail received through several mailboxes is one row; replies and comments stay separate. Click a number inside any mail to see its whole history
   - **Attachments**: files that came with your mails (Excel, PDF, Word, Zip…), by name, sender and date
+  - **Correspondence**: which letter answers which. Letters, official e-mails, transmittals, TQs and minutes are linked by the numbers in their subject and text, and shown as a chain with the reply date or the due date. Filter by type, status, writer and period; export to Excel. "No reply found" is a hint, not proof: the reply may not have reached your mailbox
   - **Awaiting my reply**: personal mails with a question/request you have not answered
   - **No reply yet**: your questions with no answer for 2+ days. "Follow-up" opens a ready reminder in Outlook; you press Send
   - **Snoozed**: mails you put off (tomorrow, Monday, a date). They come back to the list on that day
@@ -65,3 +66,6 @@ Right-click: action, note, snooze, tag, "remove from this list", filter, person 
 ## Run from source / build the exe
 - With Python 3.10+ and `pip install pywin32 openpyxl` (optional, for attachment text: `python-docx python-pptx pypdf`), run `Inbox Radar - Arama Penceresi.pyw` directly.
 - `Inbox Radar - Exe Yap.bat` builds `Cikti\Inbox Radar.exe` in a temporary clean environment.
+
+---
+© 2026 Taha Musal. All rights reserved.

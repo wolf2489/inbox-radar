@@ -11,8 +11,9 @@ if not exist "%VENV%\Scripts\python.exe" (
   python -m venv "%VENV%"
   "%VENV%\Scripts\python.exe" -m pip install --use-feature=truststore -q pyinstaller pywin32 python-docx openpyxl python-pptx pypdf
 )
+"%VENV%\Scripts\python.exe" "%~dp0Inbox Radar - Surum Bilgisi.py" "%WORK%\surum.txt"
 "%VENV%\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed ^
-  --name "Inbox Radar" --icon "%~dp0Inbox Radar - Simge.ico" ^
+  --name "Inbox Radar" --icon "%~dp0Inbox Radar - Simge.ico" --version-file "%WORK%\surum.txt" ^
   --distpath "Cikti" --workpath "%WORK%" --specpath "%WORK%" ^
   --add-data "%~dp0Inbox Radar - Ortak.py;." ^
   --add-data "%~dp0Inbox Radar - AI.py;." ^

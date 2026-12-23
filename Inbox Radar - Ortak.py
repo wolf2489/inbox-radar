@@ -9,7 +9,9 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 # exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Inbox Radar
 FROZEN = getattr(sys, "frozen", False)
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Inbox Radar") if FROZEN else BASE
-VERSION = "1.0.9"        # yeni surum yayinlarken artir (Bilgi penceresinde gorunur)
+VERSION = "1.0.10"        # yeni surum yayinlarken artir (Bilgi penceresinde gorunur)
+AUTHOR = "Taha Musal"
+COPYRIGHT = "© 2026 Taha Musal. All rights reserved."
 RELEASES = "https://github.com/wolf2489/inbox-radar/releases"
 LATEST_API = "https://api.github.com/repos/wolf2489/inbox-radar/releases/latest"
 DB_PATH = os.path.join(DATA, "Cikti", "Inbox Radar - Mailler.db")
@@ -532,6 +534,171 @@ def group_copies(mails, closing, cache=None, stop=None):
             g["mails"].sort(key=lambda m: m[2] or "")
         out += groups
     return out
+
+
+# ---------------------------------------------------------------- yazismalar: hangi yazi hangisine cevap
+LV = "1"                 # okuma kurallari degisirse artir: yazilar yeniden okunur
+_KINDS = {"L": "letter", "LETTER": "letter", "LTR": "letter", "TQ": "tq", "RFI": "rfi", "MOM": "mom", "NCR": "ncr",
+          "TRANSMIT": "transmit", "TRANSMITTAL": "transmit", "TRM": "transmit", "GC": "gc", "E": "email", "TE": "te"}
+_RANK = ["letter", "tq", "rfi", "ncr", "mom", "transmit", "gc", "email", "te"]
+_PARTY = re.compile(r"^(?:[A-Z0-9]*\d[A-Z0-9]*-)?([A-Z]{2,8})-((?:[A-Z]{2,8}-)+)([A-Z]{1,3})-\d+$")     # 1234-AB-CD-L-0001: AB -> CD
+_CHAN = re.compile(r"^([A-Z]{2,12})-([A-Z]{2,12})-\d+$")                                                   # AB-LETTER-000001
+_PRE = re.compile(r"^\s*(?:(?:re|fw|fwd|rv|aw|wg|ynt|ilt|antw|sv)\s*:\s*|\[[^\]]*\]\s*|resending\s*:?\s*)+", re.I)
+_NO = re.compile(r"(?:mail|letter|communication|transmittal)\s*(?:no|number|nr)\b\.?\s*:?\s*(?=[A-Z0-9])", re.I)
+_REFNO = re.compile(r"(?:reference number|(?:your|y/)\s*ref(?:erence)?\b\.?(?:\s*(?:no|number|nr)\b\.?)?)\s*:?\s*$", re.I)
+_ANSW = re.compile(r"(?:in (?:reply|response|answer|reaction) to|\b(?:reply|response|answer|responding|replying) to|respond(?:s|ing)? to|cevaben|antwort auf)[^.;]{0,90}$", re.I)
+_REFS = re.compile(r"(?:with reference to|in reference to|reference (?:is|was) (?:\w+ )?made(?: to)?|referring to|refer to|further to|following (?:our|your|the)|bezug auf|istinaden)[^.;]{0,140}$", re.I)
+_DUE = re.compile(r"(?:respond|reply|response required) by:?\s+(?:[A-Za-z]+,?\s+)?(?:(\d{1,2})\s+([A-Za-z]{3,9})|([A-Za-z]{3,9})\s+(\d{1,2})),?\s+(20\d\d)", re.I)
+_MON = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
+
+
+def let_kind(n):
+    """Yazi turu ('' = mektup/transmittal gibi bir yazi numarasi degil)."""
+    c = n.rsplit("-", 2)[-2]
+    if c in ("L", "E", "TE"):                 # tek harfli kodlar cizim numaralarinda da var: taraflar sart
+        return _KINDS[c] if _PARTY.match(n) else ""
+    return _KINDS.get(c, "")
+
+
+def let_sides(n):
+    """(yazan, alici); bilinmiyorsa bos."""
+    m = _PARTY.match(n)
+    if m:
+        return m[1], m[2].strip("-").replace("-", ", ")
+    m = _CHAN.match(n)
+    return (m[1], "") if m and m[2] in _KINDS else ("", "")
+
+
+def let_key(n):
+    """Ayni numaranin iki yazilisi (basta proje kodu olmadan, sifir sayisi farkli) ayni anahtara duser."""
+    m = _PARTY.match(n); a, s = n.rsplit("-", 1)
+    return (n[m.start(1):m.end(3)] if m else a) + "-" + str(int(s))
+
+
+def let_parse(subject, sender, body):
+    """Bir maildeki yazi: {o: kendi numaralari, r: [[numara, bag]], t: baslik, d: son cevap gunu}. Yazi degilse None.
+    bag: re = konuda/kutuda acikca cevap, an = metinde 'in reply to', rf = metinde 'with reference to', fw = iletme, rs = yeniden gonderim."""
+    s = subject or ""; p = _PRE.match(s); t = s[p.end():] if p else s
+    ms = [m for m in NUM.finditer(t.upper()) if let_kind(m[0])]
+    if not ms:
+        return None
+    if ms[0].start() > 3 and not (AUTO_SENDER.search(sender or "") and re.search(r"\s[-–]\s*$", t[:ms[0].start()])):
+        return None
+    own, end, i = [ms[0][0]], ms[0].end(), 1
+    while i < len(ms) and re.fullmatch(r"[\s:;,\-–]*", t[end:ms[i].start()]):
+        a, b = let_sides(own[0])[0], let_sides(ms[i][0])[0]
+        if a and b and a != b:
+            break                                      # iki ayri tarafin numarasi: kendi numarasi degil
+        own.append(ms[i][0]); end = ms[i].end(); i += 1
+    refs, title, prev, side = {}, t[end:].strip(" :-–"), end, let_sides(own[0])[0]
+    for m in ms[i:]:
+        g, n = t[prev:m.start()], m[0]; prev = m.end()
+        if n in own:
+            continue
+        same = side and let_sides(n)[0] == side
+        refs.setdefault(n, "re" if re.search(r"\b(?:re|aw|ynt)\s*:", g, re.I) else "rs" if same and re.search(r"resend|re-?issu", g, re.I)
+                        else "fw" if re.search(r"\bfwd?\s*:", g, re.I) else "re" if re.search(r"\b(?:re?pl?a?y|replies|response|responding|answer|reminder|comments? (?:to|on)|cevab\w*)\b", g, re.I) else "rf")
+    b = body or ""; up = b.upper(); keys = {let_key(n) for n in own}; seg = (0, min(len(b), 30000))
+    marks = [(m.start(), let_key(x[0]) in keys) for m in _NO.finditer(b) for x in [NUM.match(up, m.end())] if x and let_kind(x[0])]
+    j = next((j for j, x in enumerate(marks) if x[1]), None)       # yazinin kendi bolumu; altindaki eski yazilar karismasin
+    if j is not None:
+        seg = (marks[j][0], next((x[0] for x in marks[j + 1:] if not x[1]), min(len(b), marks[j][0] + 30000)))
+    elif marks:
+        seg = (0, marks[0][0])
+    for m in NUM.finditer(up, *seg):
+        n = m[0]
+        if not let_kind(n) or let_key(n) in keys or n in refs:
+            continue
+        w = re.sub(r"\s+", " ", b[max(seg[0], m.start() - 200):m.start()])
+        c = "re" if _REFNO.search(w) else "an" if _ANSW.search(w) else "rf" if _REFS.search(w) else ""
+        if c:
+            refs[n] = c
+    m = _DUE.search(b, *seg); due = ""
+    if m:
+        try:
+            due = f"{int(m[5]):04d}-{_MON[(m[2] or m[3])[:3].lower()]:02d}-{int(m[1] or m[4]):02d}"
+        except KeyError:
+            pass
+    return {"o": own, "r": [[a, c] for a, c in refs.items()], "t": title, "d": due}
+
+
+def let_read(db, progress=None, stop=None):
+    """Henuz okunmamis mailleri okuyup sonucu saklar (sadece kendi veritabanimiza). Ilk sefer uzun, sonra aninda."""
+    import json, time
+    db.execute("create table if not exists letters (k text primary key, v text, j text)")
+    done = {k for k, in db.execute("select k from letters where v=?", (LV,))}
+    todo = [(i, k) for i, k, s in db.execute("select id, k, subject from mails indexed by ix_mails_liste order by received desc") if k not in done and num_of(s)]
+    for a in range(0, len(todo), 100):
+        if stop and stop():
+            return False
+        part, out = todo[a:a + 100], []
+        for n, (k, s, f, b) in enumerate(db.execute(f"select k, subject, sender, substr(body, 1, 120000) from mails where id in ({','.join('?' * len(part))})", [i for i, _ in part]).fetchall()):
+            x = let_parse(s, f, b); out.append((k, LV, json.dumps(x, ensure_ascii=False) if x else ""))
+            if n % 10 == 0:
+                time.sleep(0.001)                # pencereye yol ver
+        with db:
+            db.executemany("insert or replace into letters values (?,?,?)", out)
+        if progress:
+            progress(min(len(todo), a + 100), len(todo))
+    return True
+
+
+def let_build(rows):
+    """rows: (k, received, sender, j) eskiden yeniye. Donus: {anahtar: yazi}; her yazinin 'up' alaninda ust yazisi ve bagi var."""
+    import json
+    par = {}
+    def root(x):
+        while par.setdefault(x, x) != x:
+            par[x] = par[par[x]]; x = par[x]
+        return x
+    data, side = [], {}
+    def join(a, b):
+        a, b = root(a), root(b)
+        if a != b and not (side.get(a) and side.get(b) and side[a] != side[b]):
+            par[b] = a; side[a] = side.get(a) or side.get(b, "")
+    for k, rec, snd, j in rows:
+        x = json.loads(j)
+        for n in x["o"] + [n for n, _ in x["r"]]:
+            side.setdefault(root(let_key(n)), let_sides(n)[0])
+        data.append((k, rec or "", snd or "", x))
+    for k, rec, snd, x in data:
+        o = let_key(x["o"][0])
+        for n in x["o"][1:] + [n for n, c in x["r"] if c == "rs"]:
+            join(o, let_key(n))
+    it = {}
+    for k, rec, snd, x in data:
+        r = root(let_key(x["o"][0]))
+        e = it.setdefault(r, {"id": r, "nums": [], "date": rec, "title": "", "due": "", "refs": {}, "mails": [], "up": None, "how": "", "kids": []})
+        e["nums"] += [n for n in x["o"] if n not in e["nums"]]
+        e["mails"].append((k, rec, snd)); e["title"] = e["title"] or x["t"]; e["due"] = e["due"] or x["d"]
+        for n, c in x["r"]:
+            q = root(let_key(n))
+            if q != r and ["re", "an", "rf", "fw", "rs"].index(c) < ["re", "an", "rf", "fw", "rs", ""].index(e["refs"].get(q, ("", ""))[0]):
+                e["refs"][q] = (c, n)
+    for e in it.values():
+        ks = {let_kind(n) for n in e["nums"]}; e["kind"] = next(k for k in _RANK if k in ks)
+        sd = sorted((let_sides(n) for n in e["nums"]), key=lambda s: (not s[0], not s[1])); e["from"], e["to"] = sd[0]
+    for e in it.values():
+        best = None
+        for q, (c, n) in e["refs"].items():
+            u = it.get(q)
+            if not u or (c != "re" and u["date"][:10] > e["date"][:10]):
+                continue
+            other = not (e["from"] and u["from"]) or e["from"] != u["from"]
+            how = ("reply" if other else "next") if c in ("re", "an") else "ref"
+            v = ({"reply": 2, "next": 1, "ref": 0}[how], c == "re", u["date"])
+            if best is None or v > best[0]:
+                best = (v, q, how)
+        if best:
+            q = best[1]; seen = {e["id"]}                # dongu olmasin
+            while q and q not in seen:
+                seen.add(q); q = it[q]["up"]
+            if not q:
+                e["up"], e["how"] = best[1], best[2]; it[best[1]]["kids"].append(e["id"])
+    for e in it.values():
+        e["kids"].sort(key=lambda q: it[q]["date"])
+        e["answered"] = any(it[q]["how"] == "reply" for q in e["kids"])
+    return it
 
 
 # ---------------------------------------------------------------- yeni surum var mi? (sadece surum numarasini okur, veri gondermez)
