@@ -22,6 +22,7 @@ The app starts in English, or Turkish on Turkish Windows; switch the language at
   - **Removed by me**: what you removed from lists, to restore it
 - **One by one**: hides the list and shows the mails in turn: open, snooze, add to actions, remove, next.
 - **Quiet**: hides system and shared-mailbox mails from All mails. Personal mails always stay visible.
+- **Tables** inside mails are shown in rows and columns, also in quoted mails (read from Outlook when you open the mail, so Outlook must be running).
 - Long signatures, disclaimers and "external mail" warnings are folded in the mail view; click to open.
 - **Backup**: your notes, tags, actions and saved searches are saved once a day (last 30 kept), to a folder you choose. Restore only adds what is missing.
 - **Quoted mails** in a thread are separated, with sender and date on top. Click to fold; long To/CC lists are shortened. Display only.

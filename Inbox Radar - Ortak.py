@@ -4,12 +4,13 @@
 # Tek dosya: Cikti\Inbox Radar - Mailler.db (SQLite + FTS5 tam metin arama)
 
 import os, re, sys, sqlite3
+from html.parser import HTMLParser
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 # exe olarak calisiyorsa veriler kullanicinin kendi klasorunde durur: %LOCALAPPDATA%\Inbox Radar
 FROZEN = getattr(sys, "frozen", False)
 DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Inbox Radar") if FROZEN else BASE
-VERSION = "1.0.10"        # yeni surum yayinlarken artir (Bilgi penceresinde gorunur)
+VERSION = "1.0.11"        # yeni surum yayinlarken artir (Bilgi penceresinde gorunur)
 AUTHOR = "Taha Musal"
 COPYRIGHT = "© 2026 Taha Musal. All rights reserved."
 RELEASES = "https://github.com/wolf2489/inbox-radar/releases"
@@ -420,6 +421,147 @@ def fold_tail(text, closing, quote):
     return "\n".join(lines[:cut]).rstrip(), "\n".join(hidden).strip("\n")
 
 
+# ---------------------------------------------------------------- mail icindeki tablolar (sadece gosterim)
+class _Tables(HTMLParser):
+    """HTML'deki tablolari okur: her tablo = [[hucre, ...], ...]. Icinde baska tablo olan (sayfa duzeni icin) tablolar alinmaz."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.st, self.mute = [], [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("style", "script", "title"):
+            self.mute += 1
+        elif tag == "table":
+            if self.st:
+                self.st[-1]["nested"] = True
+            t = {"rows": [], "cell": None, "nested": False}
+            self.out.append(t); self.st.append(t)
+        elif self.st:
+            t = self.st[-1]
+            if tag == "tr":
+                t["cell"] = None; t["rows"].append([])
+            elif tag in ("td", "th"):
+                a = dict(attrs)
+                n = lambda k: max(1, min(60, int(a[k]))) if (a.get(k) or "").isdigit() else 1
+                if not t["rows"]:
+                    t["rows"].append([])
+                t["cell"] = [[], n("colspan"), n("rowspan")]; t["rows"][-1].append(t["cell"])
+            elif tag in ("br", "p", "div", "li") and t["cell"]:
+                t["cell"][0].append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("style", "script", "title"):
+            self.mute = max(0, self.mute - 1)
+        elif self.st and tag == "table":
+            self.st.pop()
+        elif self.st and tag in ("td", "th", "tr"):
+            self.st[-1]["cell"] = None
+
+    def handle_data(self, data):
+        if self.st and self.st[-1]["cell"] and not self.mute:
+            self.st[-1]["cell"][0].append(re.sub(r"\s+", " ", data))
+
+
+def html_tables(html):
+    """[(duz sirali hucre yazilari, izgara), ...]. En az 2 satir x 2 sutun dolu olanlar; birlesik hucreler yerine oturtulur."""
+    p = _Tables()
+    try:
+        p.feed(html or ""); p.close()
+    except Exception:
+        return []
+    res = []
+    for t in p.out:
+        if t["nested"]:
+            continue
+        grid, flat = {}, []
+        for y, row in enumerate(t["rows"]):
+            x = 0
+            for parts, cs, rs in row:
+                while (y, x) in grid:
+                    x += 1
+                txt = "\n".join(s for s in (re.sub(r"[\s\u200b-\u200f\u2060\ufeff]+", " ", l).strip() for l in "".join(parts).split("\n")) if s)
+                flat.append(txt)
+                for dy in range(rs):
+                    for dx in range(cs):
+                        grid[y + dy, x + dx] = txt if not dy and not dx else ""
+                x += cs
+        ys = [y for y in range(len(t["rows"])) if any(v for (a, _), v in grid.items() if a == y)]
+        xs = sorted({x for (y, x), v in grid.items() if v})
+        rows = [[grid.get((y, x), "") for x in xs] for y in ys]
+        if sum(sum(map(bool, r)) >= 2 for r in rows) >= 2 and max(map(len, flat)) <= 600:
+            res.append((flat, rows))
+    return res
+
+
+_SKIP = re.compile(r"\s*<(?:https?:|mailto:|tel:|file:|cid:|[^<>\s]+@)[^<>]*>|\[cid:[^\]]*\]|[\s\u200b-\u200f\u2060\ufeff]+")
+
+def _pack(text):
+    """Bosluksuz metin + her harfin asil yeri (karsilastirma icin)."""
+    out, at, i = [], [], 0
+    while i < len(text):
+        m = _SKIP.match(text, i)
+        if m:
+            i = m.end(); continue
+        out.append(text[i]); at.append(i); i += 1
+    return "".join(out), at
+
+
+def place_tables(text, tables):
+    """Metni parcalara ayirir: [yazi, izgara, yazi, ...]. Tablo ancak hucreleri metinde birebir ve ayni sirada bulunursa yerlesir;
+    bulunmazsa metin oldugu gibi kalir."""
+    if not tables:
+        return [text]
+    s, at = _pack(text)
+    found = []
+    for flat, rows in tables:
+        key, pos = _pack("\n".join(flat))[0], 0
+        while len(key) >= 6:
+            i = s.find(key, pos)
+            if i < 0:
+                break
+            a, b = at[i], at[i + len(key) - 1] + 1
+            a = text.rfind("\n", 0, a) + 1 if not text[text.rfind("\n", 0, a) + 1:a].strip() else -1
+            e = text.find("\n", b); e = len(text) if e < 0 else e
+            if a >= 0 and not _SKIP.sub("", text[b:e]) and not any(a < y and x < e for x, y, _ in found):
+                links = [u for u in dict.fromkeys(re.findall(r"<(https?:[^<>\s]*)>", text[a:e])) if u not in text[a:e].replace(f"<{u}>", "")]
+                found.append((a, e, (rows, links))); break
+            pos = i + 1
+    out, p = [], 0
+    for a, e, g in sorted(found, key=lambda f: f[0]):
+        out += [text[p:a].strip("\n") if p else text[p:a].rstrip("\n"), g]; p = e
+    out.append(text[p:].lstrip("\n") if found else text)
+    return [x for x in out if x] or [text]
+
+
+_NUMC = re.compile(r"[-+(]?[€$£%]?\s*\d[\d.,\s]*\)?\s*(%|€|\$|£)?|-|–")
+
+def draw_table(rows, width):
+    """Izgarayi esit aralikli yaziyla cizer (sutunlar hizali, sayilar saga dayali, sigmayan hucre alt satira iner)."""
+    import textwrap
+    n = len(rows[0])
+    w = [max(max((len(l) for l in r[x].split("\n")), default=0) for r in rows) for x in range(n)]
+    low = [min(36, max((len(q) for r in rows for q in r[x].split()), default=1)) for x in range(n)]    # belge numarasi bolunmesin
+    while sum(w) + 3 * (n - 1) > width:                       # en genis sutundan kis; yine sigmazsa yana kayar
+        i = max(range(n), key=lambda x: w[x] if w[x] > low[x] else 0)
+        if w[i] <= low[i]:
+            break
+        w[i] -= 1
+    right = [sum(bool(_NUMC.fullmatch(r[x])) for r in rows if r[x]) * 2 > sum(bool(r[x]) for r in rows) for x in range(n)]
+    out, tall = [], []
+    for r in rows:
+        cells = [[p for l in c.split("\n") for p in (textwrap.wrap(l, w[x], break_on_hyphens=False) or [""])] for x, c in enumerate(r)]
+        h = max(map(len, cells)); tall.append(h > 1)
+        out.append([" │ ".join((c[i] if i < len(c) else "").rjust(w[x]) if right[x] else (c[i] if i < len(c) else "").ljust(w[x]) for x, c in enumerate(cells)).rstrip() for i in range(h)])
+    rule = "─┼─".join("─" * k for k in w)
+    title = not any(_NUMC.fullmatch(c) for c in rows[0]) and not (n == 2 and rows[0][0].endswith(":"))      # ilk satir baslik mi?
+    lines = []
+    for i, block in enumerate(out):
+        lines += block
+        if i < len(out) - 1 and ((i == 0 and title) or any(tall[1:])):
+            lines.append(rule)
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------- numarali yazismalar (transmittal, letter, belge numarasi)
 NUM = re.compile(r"(?<![A-Za-z0-9-])(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9]{2,}(?:-[A-Za-z0-9]{1,8}){1,6}-\d{3,}(?![A-Za-z0-9])")
 _LINK = re.compile(r"<[^<>\s]*(?:@|:)[^<>]*>|https?://\S+")
@@ -708,19 +850,25 @@ def newer(tag, mine=VERSION):
 
 
 def latest_version():
-    """Windows'un kendi baglantisini kullanir: sirket vekil sunucusu ve sertifika denetimi Windows ayarlariyla ayni olur."""
-    import json, pythoncom, win32com.client
+    """Windows'un kendi baglantisini kullanir: sirket vekil sunucusu ve sertifika denetimi Windows ayarlariyla ayni olur.
+    Nesne CoUninitialize'dan ONCE birakilmali (hata olsa da); yoksa ayni pencerede ikinci sorgu calismiyor."""
+    import json, time, pythoncom, win32com.client
     pythoncom.CoInitialize()
+    h, tag, err = None, "", ""
     try:
         h = win32com.client.Dispatch("MSXML2.XMLHTTP.6.0")
-        h.open("GET", LATEST_API, False)
+        h.open("GET", LATEST_API + f"?t={int(time.time())}", False)       # ?t: Windows onbellegindeki eski cevap gelmesin
         h.setRequestHeader("Accept", "application/vnd.github+json")
         h.send()
-        tag = str(json.loads(h.responseText).get("tag_name") or "") if h.status == 200 else ""
-        h = None
-        return tag
-    finally:
-        pythoncom.CoUninitialize()
+        if h.status == 200:
+            tag = str(json.loads(h.responseText).get("tag_name") or "")
+    except Exception as e:
+        err = str(e)
+    h = None
+    pythoncom.CoUninitialize()
+    if err:
+        raise OSError(err)
+    return tag
 
 
 # ---------------------------------------------------------------- yedek: sadece kullanicinin kendi yazdiklari (mailler degil)

@@ -27,7 +27,7 @@
 # Mod:    Anlik -> arka planda Outlook'u dinler, yeni mail saniyeler icinde gelir
 #         Elle  -> arka planda hicbir sey calismaz; sadece "Simdi guncelle" ile
 
-import functools, os, re, sys, subprocess, importlib.util, tkinter as tk
+import functools, os, queue, re, sys, subprocess, threading, importlib.util, tkinter as tk
 from tkinter import ttk, messagebox
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +106,24 @@ def set_startup(on):
         s.Save()
     elif os.path.exists(STARTUP_LNK):
         os.remove(STARTUP_LNK)
+
+
+def table_worker(todo, done):
+    """Ayri is parcacigi: istenen mailin HTML'ini Outlook'tan sadece okur, tablolarini dondurur. Outlook'u kendisi acmaz."""
+    import pythoncom, win32com.client
+    pythoncom.CoInitialize()
+    while True:
+        k, eid, sid = todo.get()
+        while not todo.empty():                      # arada baska maile gecildiyse sadece sonuncusu
+            k, eid, sid = todo.get()
+        found = it = None
+        try:
+            it = win32com.client.GetActiveObject("Outlook.Application").GetNamespace("MAPI").GetItemFromID(eid, sid)
+            found = ortak.html_tables(it.HTMLBody) if it.BodyFormat == 2 else []      # 2: olFormatHTML
+        except Exception:
+            pass
+        it = None
+        done.put((k, found))
 
 
 class App:
@@ -272,8 +290,12 @@ class App:
         self.txt = tk.Text(mf, wrap="word", font=("Segoe UI", 10), padx=8, pady=6)
         sb2 = ttk.Scrollbar(mf, orient="vertical", command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb2.set)
-        self.txt.pack(side="left", fill="both", expand=True); sb2.pack(side="right", fill="y")
+        self.txt_sbx = ttk.Scrollbar(mf, orient="horizontal", command=self.txt.xview); self.txt.configure(xscrollcommand=self.txt_sbx.set)
+        sb2.pack(side="right", fill="y"); self.txt.pack(side="left", fill="both", expand=True)
+        self.txt.bind("<Configure>", self.table_resize, add="+")
         self.build_note(nf)
+        self.txt.tag_configure("table", font=("Consolas", 10), wrap="none", background="#F6F8FB")      # yana tasarsa Shift + tekerlek
+        self.tables, self.table_q, self.table_job = {}, None, None
         self.txt.tag_configure("hl", background="#ffe066")
         self.txt.tag_configure("head", font=("Segoe UI", 10, "bold"))
         self.txt.tag_configure("headv", foreground="#444")
@@ -1806,7 +1828,9 @@ class App:
                             (int(iid),)).fetchone()
         if not r:
             return
-        self.load_note(r[9]); self.shown_k = r[9]
+        if getattr(self, "note_k", None) != r[9] or self.root.focus_get() is not self.note_txt:      # not yazarken imlec kaymasin
+            self.load_note(r[9])
+        self.shown_k = r[9]
         self.fu_btn.config(state="normal" if self.is_mine(r[9]) else "disabled")
         if getattr(self, "shown_iid", None) != iid:
             self.shown_iid, self.open_lists, self.closed = iid, set(), set()     # yeni mail: listeler yine katli
@@ -1814,7 +1838,20 @@ class App:
         if getattr(self, "shown_query", None) != query:
             self.shown_query, self.closed = query, set()     # yeni arama: katli yerde sonuc saklanmasin
         rx = highlight_regex(query)
-        self.txt.delete("1.0", "end")
+        self.want_tables(r[9], iid)
+        tables = self.tables.get(r[9])
+        self.txt.delete("1.0", "end"); self.table_chars, self.table_drawn = 0, self.table_width()
+        def write(text):
+            """Mail yazisi; icindeki tablolar satir sutun olarak cizilir."""
+            for x in ortak.place_tables(text, tables):
+                if isinstance(x, str):
+                    self.txt.insert("end", x + "\n"); continue
+                rows, links = x
+                self.txt.insert("end", "\n")
+                drawn = ortak.draw_table(rows, self.table_width())
+                self.table_chars = max(self.table_chars, max(map(len, drawn.split("\n"))))
+                self.txt.insert("end", drawn + "\n", "table")
+                self.txt.insert("end", "".join(u + "\n" for u in links) + "\n")
         def line(label, value, bold=False):
             self.txt.insert("end", label + ": ", "head")
             self.txt.insert("end", (value or "") + "\n", "head" if bold else "headv")
@@ -1861,7 +1898,7 @@ class App:
             if head is None:
                 if outside:
                     self.txt.insert("end", mark + "\n\n", "outside")
-                self.txt.insert("end", text + "\n"); fold(tail, n); continue
+                write(text); fold(tail, n); continue
             val = {k: re.sub(r"\s*<mailto:[^>]*>\s*", "", v) for k, _, v in head}
             shut = n in self.closed
             self.txt.insert("end", "─" * 90 + "\n", "rule")
@@ -1875,7 +1912,8 @@ class App:
                     people(lab, val[k], f"{k}{n}")
                 elif k not in ("from", "date"):
                     line(lab, v)
-            self.txt.insert("end", text + "\n"); fold(tail, n)
+            write(text); fold(tail, n)
+        self.table_bar()
         # belge/transmittal numaralari tiklanabilir: gecmisi acar
         for ln, l in enumerate(self.txt.get("1.0", "end").splitlines()[:3000], 1):
             for mt in ortak.NUM.finditer(l):
@@ -1890,6 +1928,66 @@ class App:
                 first = first or a
             if first:
                 self.txt.see(first)
+
+    # ---------------------------------------------------------- mail icindeki tablolar
+    def table_width(self):
+        from tkinter import font
+        return max(40, (max(self.txt.winfo_width(), 300) - 24) // font.Font(font=("Consolas", 10)).measure("0"))
+
+    def table_resize(self, e):
+        """Pencere genisligi degisti: tablolar yeni genislige gore yeniden cizilir."""
+        if getattr(self, "table_chars", 0) and self.table_width() != self.table_drawn:
+            if getattr(self, "resize_job", None):
+                self.root.after_cancel(self.resize_job)
+            def again():
+                self.resize_job = None
+                if self.table_chars and self.table_width() != self.table_drawn and self.tree.selection() and not self.txt.tag_ranges("sel"):
+                    self.reshow(lambda a: None, None)
+            self.resize_job = self.root.after(300, again)
+
+    def table_bar(self):
+        """Yatay kaydirma cubugu sadece ekrana sigmayan tablo varken gorunur."""
+        need = getattr(self, "table_chars", 0) > self.table_width()
+        if need and not self.txt_sbx.winfo_manager():
+            self.txt_sbx.pack(side="bottom", fill="x", before=self.txt)
+        elif not need and self.txt_sbx.winfo_manager():
+            self.txt_sbx.pack_forget()
+
+    def want_tables(self, k, iid):
+        """Duz yazida satir/sutun bilgisi yok: tablolar mailin aslindan arka planda OKUNUR (mail degismez).
+        Outlook kapaliysa ya da mail tasinmissa yazi oldugu gibi kalir."""
+        if self.table_job:
+            self.root.after_cancel(self.table_job); self.table_job = None
+        if k not in self.tables:
+            self.table_job = self.root.after(200, self.read_tables, k, iid)      # listede hizla gezerken bosuna okuma
+
+    def read_tables(self, k, iid):
+        self.table_job = None
+        row = self.db.execute("select entry_id, store_id from mails where k=?", (k,)).fetchone()
+        if not row:
+            return
+        if self.table_q is None:
+            self.table_q, self.table_done = queue.Queue(), queue.Queue()
+            threading.Thread(target=table_worker, args=(self.table_q, self.table_done), daemon=True).start()
+        self.table_q.put((k, *row)); self.wait_tables(k, iid, 0)
+
+    def wait_tables(self, k, iid, n):
+        while not self.table_done.empty():
+            key, found = self.table_done.get()
+            if found is not None:
+                if len(self.tables) > 300:
+                    self.tables.clear()
+                self.tables[key] = found
+        if getattr(self, "shown_k", None) != k:
+            return
+        if k not in self.tables:
+            if n < 100:
+                self.root.after(100, self.wait_tables, k, iid, n + 1)
+            return
+        if self.tables[k] and self.shown_iid == iid and iid in self.tree.selection() and not self.txt.tag_ranges("sel"):
+            top = self.txt.index("@0,0"); self.show()
+            if top != "1.0" and not self.txt.tag_ranges("hl"):
+                self.txt.yview(top)
 
     def doc_click(self, e):
         if self.txt.tag_ranges("sel"):                # yazi seciyordu, tiklama degil
